@@ -17,6 +17,8 @@
 // SunThroughWindows 4
 // 4 (Nexus): window pattern shadows - an invisible copy of each window piece just outside it, alpha-tested with a mask made
 //   from the window texture (frame and lead lines solid, glass see-through), casts the window's pattern into its sunlight.
+//   Light beams (dusty shafts) from sunlit windows down to where the sunlight lands, found with a Havok ray along the
+//   sunlight (first surface facing up), not the player's feet height, which cut the beams short when standing upstairs.
 // 3 (Nexus): license files (LICENSE.txt, README.txt with the copyright and GPL notice) in the download; same DLL as 2.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
@@ -222,6 +224,9 @@ namespace
 		RE::NiPointer<RE::NiAVObject>   beam;        // its light beam mesh (a copy of g_set.beamModel), when it has one
 		RE::NiPoint3                    beamTravel;  // the sun direction the beam was last aimed along
 		float                           beamLength = 0;
+		float                           floorZ = 0;        // where its sunlight lands (ray cast), for the beam
+		RE::NiPoint3                    floorTravel;       // the sun direction that floor was found for
+		bool                            haveFloor = false;
 	};
 
 	void RemoveBeam(Lit& a_l)
@@ -231,6 +236,7 @@ namespace
 		}
 		a_l.beam.reset();
 		a_l.beamLength = 0;
+		a_l.haveFloor = false;
 	}
 
 	RE::TESObjectCELL*  g_cell = nullptr;
@@ -673,7 +679,45 @@ namespace
 		return true;
 	}
 
-	// the beam of a lit window: from the window along the sunlight down to the floor (the player's feet height)
+	// where the sunlight from a window lands: a Havok ray from the window along the sunlight, through the room's world.
+	// Only a surface that faces up counts (a floor, a table top); walls and the sides of rafters are passed through,
+	// so the beam goes all the way down even when the player stands or flies high above the floor.
+	// bhkWorld::PickObject (vfunc 0x33, 0x140e86560 in 1.6.1170) takes the world's read lock itself.
+	bool FloorAlong(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_from, const RE::NiPoint3& a_dir, float& a_z)
+	{
+		auto* world = a_cell ? a_cell->GetbhkWorld() : nullptr;
+		if (!world) {
+			return false;
+		}
+		const float   hs = RE::bhkWorld::GetWorldScale();
+		RE::NiPoint3  from = a_from + a_dir * 30.0f;  // past the window's own frame
+		float         left = 3000.0f;
+		for (int tries = 0; tries < 8 && left > 0; ++tries) {
+			const RE::NiPoint3 to = from + a_dir * left;
+			RE::bhkPickData    pick{};
+			pick.rayInput.from = RE::hkVector4(from.x * hs, from.y * hs, from.z * hs, 0.0f);
+			pick.rayInput.to = RE::hkVector4(to.x * hs, to.y * hs, to.z * hs, 0.0f);
+			pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+			world->PickObject(pick);
+			const float f = pick.rayOutput.hitFraction;
+			if (!pick.rayOutput.HasHit() || !(f >= 0.0f && f < 1.0f)) {
+				return false;
+			}
+			const RE::NiPoint3 hit = from + (to - from) * f;
+			alignas(16) float n[4];
+			_mm_store_ps(n, pick.rayOutput.normal.quad);
+			if (n[2] > 0.7f) {
+				a_z = hit.z;
+				return true;
+			}
+			const float used = left * f + 5.0f;
+			left -= used;
+			from = hit + a_dir * 5.0f;
+		}
+		return false;
+	}
+
+	// the beam of a lit window: from the window along the sunlight down to where that light lands
 	void PlaceBeam(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, float a_floorZ)
 	{
 		const RE::NiPoint3 travel = -a_toSun;
@@ -1149,7 +1193,20 @@ namespace
 				it = std::prev(g_lit.end());
 			}
 			Place(*it, g_windows[i], toSun, strength, root);
-			PlaceBeam(*it, g_windows[i], toSun, strength, root, player->GetPosition().z);
+			{
+				const RE::NiPoint3 travel = -toSun;
+				if (!it->haveFloor || it->floorTravel.Dot(travel) < 0.99996f) {
+					float z = 0;
+					if (FloorAlong(cell, g_windows[i].center, travel, z)) {
+						it->floorZ = z;
+					} else {
+						it->floorZ = player->GetPosition().z;  // no floor found along the ray: the player's feet height
+					}
+					it->floorTravel = travel;
+					it->haveFloor = true;
+				}
+			}
+			PlaceBeam(*it, g_windows[i], toSun, strength, root, it->floorZ);
 		}
 		const char* name = cell->GetFullName();
 		std::string st = std::format("{} - {} windows found, {} lit, {} light shafts", name && *name ? name : "this interior", g_windows.size(),
@@ -1157,8 +1214,8 @@ namespace
 		for (const auto& l : g_lit) {
 			if (l.window < g_windows.size()) {
 				const auto& w = g_windows[l.window];
-				st += std::format("\n  lit window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you", w.center.x, w.center.y, w.center.z,
-					w.center.GetDistance(player->GetPosition()));
+				st += std::format("\n  lit window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you, its sunlight lands at height {:.0f}",
+					w.center.x, w.center.y, w.center.z, w.center.GetDistance(player->GetPosition()), l.floorZ);
 			}
 		}
 		if (strength <= 0.01f) {
