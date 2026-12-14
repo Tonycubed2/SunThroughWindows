@@ -51,3 +51,17 @@ build the Release configuration. The DLL stays in `build\Release`.
 - `SunThroughWindows.ini` - settings (goes next to the DLL in `SKSE\Plugins`)
 - `dist/SunThroughWindows-<version>.zip` - the release zip (built on the author's PC)
 - `VERSION` - the version; a push to main that changes it or the zip uploads the zip to Nexus
+
+## License
+
+Copyright (C) 2026 tonycubed2
+
+Sun Through Windows is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License in `LICENSE` for
+more details.
+
+It is built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and links
+MinHook (BSD 2-Clause License, Copyright (C) 2009-2017 Tsuda Kageyu). `src/SKSEMenuFramework.h` is SKSE Menu
+Framework's API header (MIT License). The download includes `LICENSE.txt` (the full GPL-3.0 text) and `README.txt`.

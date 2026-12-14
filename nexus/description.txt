@@ -79,6 +79,8 @@ Remove the mod. Nothing is left in your save.
 [b]The pictures:[/b] All screenshots are my own, taken in my own game. AI was used to turn my screenshots into the banner and the main picture for this page (cropping, layout, title text and image touch-up). The sunlight shown in them is what the mod really does in game; it was not painted in or added by AI.
 
 [size=4][b]License[/b][/size]
+Copyright (C) 2026 tonycubed2. The download includes LICENSE.txt (the full GPL-3.0 text) and README.txt in SKSE\Plugins\SunThroughWindows.
+
 Sun Through Windows is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
 
 Sun Through Windows is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details: [url=https://www.gnu.org/licenses/gpl-3.0.html]gnu.org/licenses/gpl-3.0.html[/url]

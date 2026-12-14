@@ -1,6 +1,23 @@
-// SunThroughWindows 3
-// 3 (Nexus): window pattern shadows - an invisible copy of each window piece just outside it, alpha-tested with a mask made
+// Sun Through Windows - sunlight through interior windows for Skyrim SE/AE, with ENB.
+// Copyright (C) 2026 tonycubed2
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+// License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+// warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with this program (LICENSE). If not, see
+// <https://www.gnu.org/licenses/>.
+//
+// Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
+// (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
+//
+// SunThroughWindows 4
+// 4 (Nexus): window pattern shadows - an invisible copy of each window piece just outside it, alpha-tested with a mask made
 //   from the window texture (frame and lead lines solid, glass see-through), casts the window's pattern into its sunlight.
+// 3 (Nexus): license files (LICENSE.txt, README.txt with the copyright and GPL notice) in the download; same DLL as 2.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
 //   while the frame was being drawn. Light shafts are only turned in rooms with a door to the outside (no compass =
@@ -82,7 +99,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 3, 0, 0, 0 },
+	.Version = REL::Version{ 4, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -1221,7 +1238,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 3 room report\n";
+		o << "SunThroughWindows 4 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -1577,7 +1594,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 3 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows 4 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	if (!InstallMainUpdateHook()) {
 		return true;
