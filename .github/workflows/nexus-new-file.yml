@@ -16,7 +16,7 @@ on:
       version:
         description: "Version: uploads dist/SunThroughWindows-<version>.zip"
         required: true
-        default: "15"
+        default: "1"
       name:
         description: "File name shown on Nexus"
         required: true
