@@ -1,4 +1,9 @@
-// SunThroughWindows 15 (test version)
+// SunThroughWindows 2
+// 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
+//   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
+//   while the frame was being drawn. Light shafts are only turned in rooms with a door to the outside (no compass =
+//   no sun direction), and only re-set when the sun has moved more than half a degree.
+// 1 (Nexus) = test build 15:
 // 15: room report "middle of the screen": v14 compared only bounding spheres, so big floor and wall pieces near the
 //     camera always came first (all 7 test reports listed floor tiles). Now the line from the game's own camera
 //     (its view direction) is tested against each shape's triangles; real hits come first, nearest first.
@@ -74,7 +79,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 15, 0, 0, 0 },
+	.Version = REL::Version{ 2, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -198,6 +203,7 @@ namespace
 	bool                g_scanned = false;
 	float       g_roomTurn = 0.0f;     // radians: world heading = room heading + g_roomTurn
 	std::string g_roomTurnFrom = "no door to the outside found";
+	bool        g_haveCompass = false;  // false: no door to the outside, so no sun direction for this room
 	std::mutex          g_statusLock;
 	std::string         g_status = "Not in an interior";
 
@@ -346,6 +352,7 @@ namespace
 		RE::NiPoint3                     axis;      // world direction of its long axis, pointing down (as placed)
 		RE::NiPoint3                     top;       // world position of its top end (as placed)
 		bool                             turned = false;
+		RE::NiPoint3                     lastTravel;  // sun direction it was last turned to
 	};
 	std::vector<Shaft> g_shafts;
 
@@ -494,6 +501,9 @@ namespace
 			if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
 				continue;  // its 3D was replaced or unloaded
 			}
+			if (sh.turned && sh.lastTravel.Dot(a_travel) > 0.99996f) {
+				continue;  // the sun has moved less than half a degree: leave it as it is
+			}
 			const auto R = Turn(sh.axis, a_travel);
 			// placed world transform, turned about the top end
 			auto* parent = sh.root->parent;
@@ -505,6 +515,7 @@ namespace
 			RE::NiUpdateData u{};
 			sh.root->Update(u);
 			sh.turned = true;
+			sh.lastTravel = a_travel;
 		}
 	}
 
@@ -523,6 +534,7 @@ namespace
 		});
 		logger::info("scan {:08X}: {} objects", a_cell->GetFormID(), refs.size());
 		g_roomTurn = 0.0f;
+		g_haveCompass = false;
 		g_roomTurnFrom = "no door to the outside found";
 		for (auto& r : refs) {
 			auto* tp = r->extraList.GetByType<RE::ExtraTeleport>();
@@ -543,6 +555,7 @@ namespace
 			g_roomTurn = std::remainder(hOutside - hInside, 2.0f * kPi);
 			g_roomTurnFrom = std::format("door {:08X} to {:08X}: outside {:.1f}, inside {:.1f}, room turned {:.1f} degrees", r->GetFormID(),
 				out->GetFormID(), hOutside * 180.0f / kPi, hInside * 180.0f / kPi, g_roomTurn * 180.0f / kPi);
+			g_haveCompass = true;
 			break;
 		}
 		logger::info("  compass: {}", g_roomTurnFrom);
@@ -763,7 +776,7 @@ namespace
 		float        strength = 0;
 		std::vector<std::pair<float, std::size_t>> pick;
 		const bool sunUp = SunNow(toSun, strength);
-		if (sunUp && g_set.turnShafts) {
+		if (sunUp && g_set.turnShafts && g_haveCompass) {
 			TurnShafts(-toSun);
 		} else {
 			RestoreShafts();
@@ -835,7 +848,6 @@ namespace
 		SetStatus(std::move(st));
 	}
 
-	std::atomic<bool> g_run{ false };
 
 	void LogTickError(std::uint32_t a_code)
 	{
@@ -858,14 +870,45 @@ namespace
 		}
 	}
 
-	void Loop()
+	std::atomic<bool> g_reportQueued{ false };
+	void GuardedReport();
+
+	// Runs on the game's main thread at the end of every frame, after the frame is drawn (Main::Update+0xC26, AE ID 36564).
+	// Lights and the scene graph are only changed here, never while the game's job threads are drawing.
+	struct MainUpdateHook
 	{
-		while (g_run) {
-			std::this_thread::sleep_for(500ms);
-			if (auto* tasks = SKSE::GetTaskInterface()) {
-				tasks->AddTask([] { GuardedTick(); });
+		static void thunk()
+		{
+			func();
+			static bool logged = false;
+			if (!logged) {
+				logged = true;
+				logger::info("updates run at the end of each frame on the main thread (thread {})", GetCurrentThreadId());
+			}
+			static auto next = std::chrono::steady_clock::now();
+			const auto  now = std::chrono::steady_clock::now();
+			if (g_reportQueued.exchange(false)) {
+				GuardedReport();
+			}
+			if (now >= next) {
+				next = now + 500ms;
+				GuardedTick();
 			}
 		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	bool InstallMainUpdateHook()
+	{
+		REL::Relocation<std::uintptr_t> target{ REL::RelocationID(35565, 36564), REL::Relocate(0x748, 0xC26) };
+		if (*reinterpret_cast<const std::uint8_t*>(target.address()) != 0xE8) {
+			logger::error("Main::Update call not found at {:X}: mod stays off", target.address());
+			return false;
+		}
+		SKSE::AllocTrampoline(14);
+		MainUpdateHook::func = SKSE::GetTrampoline().write_call<5>(target.address(), MainUpdateHook::thunk);
+		logger::info("hooked the end of Main::Update");
+		return true;
 	}
 
 	// ---- F1 menu ----
@@ -1003,7 +1046,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 15 room report\n";
+		o << "SunThroughWindows 2 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -1291,13 +1334,11 @@ namespace
 		TextWrapped("If the sun does not come through a room's windows (modded or unusual windows): put a window in the middle of the screen, then save (no crosshair needed). "
 					"The report records the room, its windows, every object's 3D and textures, doors, lights and settings.");
 		if (Button("Save room report")) {
-			if (auto* tasks = SKSE::GetTaskInterface()) {
-				{
-					std::lock_guard l(g_reportLock);
-					g_reportStatus = "Saving...";
-				}
-				tasks->AddTask([] { GuardedReport(); });
+			{
+				std::lock_guard l(g_reportLock);
+				g_reportStatus = "Saving...";
 			}
+			g_reportQueued = true;
 		}
 		{
 			std::lock_guard l(g_reportLock);
@@ -1330,20 +1371,14 @@ namespace
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 			g_gameReady = false;
-			if (auto* tasks = SKSE::GetTaskInterface()) {
-				tasks->AddTask([] {
-					RemoveLights();
-					g_shafts.clear();  // the 3D is about to go: nothing to put back
-					g_windows.clear();
-					g_cell = nullptr;
-				});
-			}
+			// sent on the main thread before the load starts: take the lights away now
+			RemoveLights();
+			g_shafts.clear();  // the 3D is about to go: nothing to put back
+			g_windows.clear();
+			g_cell = nullptr;
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
 			RegisterMenu();
-			if (!g_run.exchange(true)) {
-				std::thread(Loop).detach();
-			}
 			break;
 		default:
 			break;
@@ -1354,8 +1389,11 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 15 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows 2 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
+	if (!InstallMainUpdateHook()) {
+		return true;
+	}
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
 }
