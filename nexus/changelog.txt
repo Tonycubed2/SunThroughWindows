@@ -1,0 +1,1 @@
+First release. Sunlight through interior windows that moves with the time of day, using the game's own shadow-casting lights (works with ENB). Each room's compass from its door to the outside. Light shafts turn with the sun. F1 page with settings, red test colour and Save room report.

@@ -1,0 +1,1361 @@
+// SunThroughWindows 15 (test version)
+// 15: room report "middle of the screen": v14 compared only bounding spheres, so big floor and wall pieces near the
+//     camera always came first (all 7 test reports listed floor tiles). Now the line from the game's own camera
+//     (its view direction) is tested against each shape's triangles; real hits come first, nearest first.
+// 14: room report: "what you are looking at" no longer needs a crosshair (many players have none): every shape the
+//     line from the centre of the screen passes through is listed, nearest first, with its object, model and textures.
+// 13: each room's own compass, worked out from its door to the outside: interiors are not built facing the same way as
+//     the world (the Bannered Mare is turned 90 degrees), so the sun came in from the wrong side and the shafts barely
+//     moved the right way. Walking out of the door you face the same real direction inside and outside: inside, that is
+//     opposite to where the outside door puts you when you come in (its arrival marker), outside it is where the inside
+//     door puts you (its arrival marker). The difference turns the sun into the room's own directions. F1 "Turn the
+//     compass" is now an extra turn on top. The room report records it.
+// 12: F1 "Save room report" button: writes everything needed to fix a room where the sun does not come through the
+//     windows (modded or non-standard windows) to Documents\My Games\Skyrim Special Edition\SKSE\SunThroughWindows
+//     Reports\. See WriteReport() for what is recorded.
+// 11: v10 turned the light shafts wrong (log: shaft lengths of 9,000-14,000 units; they are about 650): Skyrim SE keeps
+//     vertex positions as full floats in every shape (checked in FXAmbBeamXbDust_Dim01.nif: 32-byte vertices, float
+//     positions, no full-precision flag), and v10 read them as half floats. Positions are now read as floats; the shaft's
+//     hidden EditorMarker shape is left out of the measuring; a shaft that measures longer than 3,000 is not turned.
+//     Turning the shafts is on by default (bTurnLightShafts / F1 checkbox).
+// 10: the room's light-shaft (haze) objects turn with the sun. Each shaft's long axis is measured from its mesh (vertex
+//     data), and while the sun is up the shaft is turned about its top end so that axis points the way the sunlight
+//     travels; at night (or with the mod off) it goes back to where its plugin placed it. Only the 3D is turned, never
+//     the object itself, so nothing goes into the save. The F1 status line lists which windows are lit (their position).
+// 9: v8 test: still no light. Skyrim interiors have no real holes behind their windows: the window is a glowing panel on
+//    a solid wall, so with the walls blocking (v7-8) nothing can get in. Back to v6's way (walls do not block, a narrow
+//    beam fitted to the window), which put a window-sized sun patch with beam shadows in the room: bWallsBlockSun
+//    is now off by default. The window panel still casts no shadow.
+// 8: v7 test: no light came in at all. The Whiterun window piece (wrwindows01) is a solid glowing panel (no alpha
+//    property; it already cast shadow: shader flags ...0300), so with the walls now blocking, the panel itself blocked
+//    the sun. Window pieces now cast NO shadow: the light passes the window opening and the walls and roof block the rest.
+// 7: the 14-degree beam (v6) still made a square patch with no slat shadows, low on a wall, with beam shadows across it:
+//    the light got in, but neither the window's slats nor the roof cast shadow. Now, in each interior: the window pieces
+//    get "cast shadows" and alpha testing (so the gaps between the slats let light through and the slats block it), and
+//    the building's own pieces (static objects) are drawn two-sided with "cast shadows", so the roof and walls block
+//    light from outside (bWallsBlockSun). The window pieces' original flags are logged.
+// 6: the red test showed the light works and casts shadows, but the beam was far too wide: it lit a whole downstairs
+//    wall. The roof and walls do not block light from outside (their back faces are not drawn into the shadow map), so
+//    the beam itself must have the window's shape: the light now sits further out (800) and its cone just covers the
+//    window (cone = 2 x atan(window size x fBeamScale / distance)), so only light through the window lands inside.
+// 5: starts 5 s after any loading screen closes, not on the "game loaded" message: in the 4 test SKSE sent no such
+//    message for that load (FasterCellLookup's log has none either), so the mod never started and no light was made.
+// 4: F1 test switch "Show my lights in red", to tell this mod's light apart from ELFX's fixed light beams.
+// 3: the light fades and turns orange as the sun gets low (it was full strength until sunset); a room with no windows is
+//    scanned once, not again and again; F1 menu page (SKSE Menu Framework): on/off, windows lit, brightness, beam width,
+//    compass, and what it is doing now. Changes there are saved to the INI at once.
+// 2: runs only once a save is fully loaded (not during loading or at the main menu), reads the cell's objects first and
+//    looks at their 3D after the cell list is let go, and logs each step and any error, to find the cause of a CTD on the
+//    first test (the log of version 1 ended at loading: nothing of it ran that the log could show).
+// Built against CommonLibSSE-NG for Skyrim AE 1.6.1170 (Address Library ids).
+//
+// Sunlight through interior windows, drawn by the game's own shadow-casting lights, so it works with ENB.
+// In an interior the plugin finds the windows (shapes whose texture path contains one of sWindowWords), works out where
+// the sun is for the hour, and puts a shadow-casting spotlight outside the sunny windows nearest you, aimed in through the
+// glass. The light follows the sun as the hours pass and fades out at dusk; window frames cast moving shadows.
+//
+// No records, no placed objects, nothing in the save: the lights are scene-graph lights only (NiPointLight added to the
+// ShadowSceneNode), the same call the game uses for a placed light (AE id 106326, from id 17610). Checked in SkyrimSE.exe
+// 1.6.1170: that call makes a spot shadow light (BSShadowFrustumLight) when fov < pi, and the frustum light copies the
+// light node's world rotation and position every frame, looking along the node's X axis (rotation column 0).
+//
+// The engine draws at most 4 shadow-casting lights at once, so only iMaxWindows windows (default 2) get a light; the
+// rest keep their normal glow. The choice is made again every second as you move.
+//
+// Log: Documents\My Games\Skyrim Special Edition\SKSE\SunThroughWindows.log
+// INI: Data\SKSE\Plugins\SunThroughWindows.ini
+
+#include <Windows.h>
+
+#include <cfloat>
+#include <filesystem>
+#include <set>
+
+#include "SKSEMenuFramework.h"
+
+SKSEPluginInfo(
+	.Version = REL::Version{ 15, 0, 0, 0 },
+	.Name = "SunThroughWindows"sv,
+	.Author = "tonycubed2"sv,
+	.StructCompatibility = SKSE::StructCompatibility::Independent,
+	.RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary)
+
+namespace
+{
+	constexpr auto kIniPath = L"Data/SKSE/Plugins/SunThroughWindows.ini";
+	constexpr float kPi = 3.14159265f;
+
+	struct Settings
+	{
+		bool        enabled = true;
+		int         maxWindows = 2;        // shadow lights used at once (the engine draws 4 in all)
+		float       strength = 1.6f;       // light brightness at noon
+		float       beamScale = 1.2f;      // cone covers the window size times this
+		float       distance = 800.0f;     // how far outside the window the light sits
+		float       range = 1600.0f;       // how far into the room the light reaches
+		float       maxElevation = 55.0f;  // sun height at noon, degrees
+		float       sunrise = 6.0f, sunset = 19.0f;
+		float       nearestWindow = 3000.0f;  // windows further than this from you get no light
+		float       mergeDistance = 120.0f;   // window pieces closer than this are one window
+		float       northDegrees = 0.0f;      // turn the interior's compass (all interiors)
+		float       red = 1.0f, green = 0.9f, blue = 0.75f;
+		std::vector<std::string> words{ "window" };
+		std::vector<std::string> skipWords{ "frame", "sill", "shutter", "curtain", "bars" };
+		bool        logWindows = true;
+		bool        testRed = false;
+		bool        wallsBlock = false;
+		bool        turnShafts = true;
+		std::vector<std::string> shaftWords{ "fxambbeam", "lightbeam", "fxlightrays", "lightray" };
+	} g_set;
+
+	std::string Lower(std::string s)
+	{
+		for (auto& c : s) {
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		return s;
+	}
+
+	std::vector<std::string> Split(const std::string& a_text)
+	{
+		std::vector<std::string> out;
+		std::string              cur;
+		for (char c : a_text + ",") {
+			if (c == ',') {
+				while (!cur.empty() && cur.back() == ' ') cur.pop_back();
+				while (!cur.empty() && cur.front() == ' ') cur.erase(cur.begin());
+				if (!cur.empty()) out.push_back(Lower(cur));
+				cur.clear();
+			} else {
+				cur += c;
+			}
+		}
+		return out;
+	}
+
+	void LoadSettings()
+	{
+		auto f = [](const wchar_t* k, float d) {
+			wchar_t buf[64];
+			GetPrivateProfileStringW(L"General", k, std::to_wstring(d).c_str(), buf, 64, kIniPath);
+			return static_cast<float>(_wtof(buf));
+		};
+		auto s = [](const wchar_t* k, const std::string& d) {
+			wchar_t buf[1024];
+			GetPrivateProfileStringW(L"General", k, std::wstring(d.begin(), d.end()).c_str(), buf, 1024, kIniPath);
+			std::wstring w(buf);
+			return std::string(w.begin(), w.end());
+		};
+		g_set.enabled = GetPrivateProfileIntW(L"General", L"bEnabled", 1, kIniPath) != 0;
+		g_set.maxWindows = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"General", L"iMaxWindows", 2, kIniPath)), 0, 4);
+		g_set.strength = f(L"fStrength", g_set.strength);
+		g_set.beamScale = std::clamp(f(L"fBeamScale", g_set.beamScale), 0.3f, 4.0f);
+		g_set.distance = f(L"fLightDistance", g_set.distance);
+		g_set.range = f(L"fLightRange", g_set.range);
+		g_set.maxElevation = f(L"fMaxSunHeight", g_set.maxElevation);
+		g_set.sunrise = f(L"fSunrise", g_set.sunrise);
+		g_set.sunset = f(L"fSunset", g_set.sunset);
+		g_set.nearestWindow = f(L"fWindowRange", g_set.nearestWindow);
+		g_set.mergeDistance = f(L"fMergeDistance", g_set.mergeDistance);
+		g_set.northDegrees = f(L"fNorthDegrees", g_set.northDegrees);
+		g_set.red = f(L"fRed", g_set.red);
+		g_set.green = f(L"fGreen", g_set.green);
+		g_set.blue = f(L"fBlue", g_set.blue);
+		g_set.words = Split(s(L"sWindowWords", "window"));
+		g_set.skipWords = Split(s(L"sSkipWords", "frame, sill, shutter, curtain, bars"));
+		g_set.logWindows = GetPrivateProfileIntW(L"General", L"bLogWindows", 1, kIniPath) != 0;
+		g_set.wallsBlock = GetPrivateProfileIntW(L"General", L"bWallsBlockSun", 0, kIniPath) != 0;
+		g_set.turnShafts = GetPrivateProfileIntW(L"General", L"bTurnLightShafts", 1, kIniPath) != 0;
+		g_set.shaftWords = Split(s(L"sShaftWords", "fxambbeam, lightbeam, fxlightrays, lightray"));
+		logger::info("Settings: on={} windows={} strength={} beam={} distance={} range={} sunHeight={} day {}-{}h", g_set.enabled,
+			g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise,
+			g_set.sunset);
+	}
+
+	// ---- windows of the current interior ----
+	struct Window
+	{
+		RE::NiPoint3 center;
+		float        weight = 0;  // summed radius of the pieces
+		float        size = 0;    // distance from the centre to the far edge of its pieces
+		std::string  texture;
+		std::vector<std::string> pieces;  // "ref formID / shape name / texture" of each piece
+	};
+
+	struct Lit
+	{
+		std::size_t                window = SIZE_MAX;
+		RE::NiPointer<RE::NiPointLight> light;
+		RE::NiPointer<RE::BSLight>      bsLight;
+		float                           fov = 0;
+	};
+
+	RE::TESObjectCELL*  g_cell = nullptr;
+	std::vector<Window> g_windows;
+	RE::NiPoint3        g_roomCenter;
+	std::vector<Lit>    g_lit;
+	int                 g_scanTries = 0;
+	bool                g_scanned = false;
+	float       g_roomTurn = 0.0f;     // radians: world heading = room heading + g_roomTurn
+	std::string g_roomTurnFrom = "no door to the outside found";
+	std::mutex          g_statusLock;
+	std::string         g_status = "Not in an interior";
+
+	bool IsWindowTexture(const std::string& a_lower)
+	{
+		bool hit = false;
+		for (const auto& w : g_set.words) {
+			if (a_lower.find(w) != std::string::npos) {
+				hit = true;
+				break;
+			}
+		}
+		if (!hit) {
+			return false;
+		}
+		for (const auto& w : g_set.skipWords) {
+			if (a_lower.find(w) != std::string::npos) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	std::string TextureOf(RE::BSGeometry* a_geo)
+	{
+		auto* prop = a_geo->GetGeometryRuntimeData().shaderProperty.get();
+		if (!prop) {
+			return {};
+		}
+		if (auto* lit = netimmerse_cast<RE::BSLightingShaderProperty*>(prop)) {
+			if (auto* mat = static_cast<RE::BSLightingShaderMaterialBase*>(lit->material); mat && mat->textureSet) {
+				if (const char* p = mat->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse); p) {
+					return p;
+				}
+			}
+		}
+		return {};
+	}
+
+	void RemoveLights()
+	{
+		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		for (auto& l : g_lit) {
+			if (l.light) {
+				if (ssn) {
+					ssn->RemoveLight(l.light.get());
+				}
+				if (auto* parent = l.light->parent) {
+					parent->DetachChild2(l.light.get());
+				}
+			}
+		}
+		g_lit.clear();
+	}
+
+	// one object's 3D: window pieces into g_windows (no C++ objects here: an access violation is caught and logged)
+	RE::TESObjectREFR* g_curRef = nullptr;  // the object whose 3D ScanGeometry is looking at
+
+	void ScanGeometry(RE::BSGeometry* a_geo, std::set<std::string>& a_seen)
+	{
+		const auto tex = Lower(TextureOf(a_geo));
+		if (tex.empty() || !IsWindowTexture(tex)) {
+			return;
+		}
+		// the window must cast shadow, with its see-through parts see-through (alpha testing)
+		static int logged = 0;
+		auto&      rd = a_geo->GetGeometryRuntimeData();
+		auto*      sp = rd.shaderProperty.get();
+		auto*      ap = rd.alphaProperty.get();
+		if (logged < 4) {
+			++logged;
+			logger::info("  window piece {}: shader flags {:016X}, alpha {}", tex, sp ? sp->flags.underlying() : 0,
+				ap ? std::format("flags {:04X} threshold {} blend {} test {}", ap->alphaFlags, ap->alphaThreshold, ap->GetAlphaBlending(),
+						 ap->GetAlphaTesting()) :
+					 std::string("none"));
+		}
+		if (sp) {
+			// a solid window panel would block the sun: it casts no shadow (the frame around it still does)
+			sp->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kCastShadows, false);
+		}
+		const auto& b = a_geo->worldBound;
+		Window* into = nullptr;
+		for (auto& w : g_windows) {
+			if (w.center.GetDistance(b.center) < g_set.mergeDistance) {
+				into = &w;
+				break;
+			}
+		}
+		const float wgt = std::max(b.radius, 1.0f);
+		if (into) {
+			into->center = (into->center * into->weight + b.center * wgt) / (into->weight + wgt);
+			into->weight += wgt;
+			into->size = std::max(into->size, into->center.GetDistance(b.center) + b.radius);
+		} else {
+			g_windows.push_back({ b.center, wgt, b.radius, tex, {} });
+			into = &g_windows.back();
+		}
+		into->pieces.push_back(std::format("{:08X} / {} / {}", g_curRef ? g_curRef->GetFormID() : 0, a_geo->name.c_str() ? a_geo->name.c_str() : "",
+			tex));
+		a_seen.insert(tex);
+	}
+
+	std::size_t g_twoSided = 0;
+
+	void ScanRef(RE::TESObjectREFR* a_ref, std::set<std::string>& a_seen)
+	{
+		g_curRef = a_ref;
+		auto* root = a_ref->Get3D();
+		if (!root) {
+			return;
+		}
+		auto*      base = a_ref->GetBaseObject();
+		const bool building = g_set.wallsBlock && base && base->Is(RE::FormType::Static);
+		RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* g) {
+			if (building) {
+				// the roof and walls must block light coming from outside: draw them two-sided into the shadow map
+				if (auto* sp = g->GetGeometryRuntimeData().shaderProperty.get()) {
+					if (!sp->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided)) {
+						sp->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kTwoSided, true);
+						++g_twoSided;
+					}
+					sp->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kCastShadows, true);
+				}
+			}
+			ScanGeometry(g, a_seen);  // after: a window piece's shadow is switched off again here
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+	}
+
+	int GuardedScanRef(RE::TESObjectREFR* a_ref, std::set<std::string>* a_seen)
+	{
+		__try {
+			ScanRef(a_ref, *a_seen);
+			return 0;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return static_cast<int>(GetExceptionCode());
+		}
+	}
+
+	// ---- light shafts (haze beams) ----
+	struct Shaft
+	{
+		RE::NiPointer<RE::TESObjectREFR> ref;
+		RE::NiPointer<RE::NiAVObject>    root;
+		RE::NiTransform                  original;  // root's local transform as placed
+		RE::NiPoint3                     axis;      // world direction of its long axis, pointing down (as placed)
+		RE::NiPoint3                     top;       // world position of its top end (as placed)
+		bool                             turned = false;
+	};
+	std::vector<Shaft> g_shafts;
+
+	// world positions of a shape's vertices (empty when the game keeps no copy of them)
+	void Vertices(RE::BSGeometry* a_geo, std::vector<RE::NiPoint3>& a_out)
+	{
+		auto* tri = netimmerse_cast<RE::BSTriShape*>(a_geo);
+		auto* rd = a_geo->GetGeometryRuntimeData().rendererData;
+		if (!tri || !rd || !rd->rawVertexData) {
+			return;
+		}
+		auto        desc = a_geo->GetGeometryRuntimeData().vertexDesc;
+		std::uint64_t raw = 0;
+		std::memcpy(&raw, &desc, sizeof(raw));
+		const auto  size = static_cast<std::uint32_t>(raw & 0xF) * 4;  // vertex size in bytes (low 4 bits x 4)
+		const auto  count = tri->GetTrishapeRuntimeData().vertexCount;
+		const auto& w = a_geo->world;
+		for (std::uint32_t i = 0; i < count && size >= 12; ++i) {
+			const std::uint8_t* v = rd->rawVertexData + static_cast<std::size_t>(i) * size;
+			RE::NiPoint3        p;
+			// Skyrim SE: positions are always full floats (the full-precision flag is a Fallout 4 thing)
+			std::memcpy(&p.x, v, 4);
+			std::memcpy(&p.y, v + 4, 4);
+			std::memcpy(&p.z, v + 8, 4);
+			a_out.push_back(w * p);
+		}
+	}
+
+	bool IsShaft(RE::TESObjectREFR* a_ref)
+	{
+		auto* base = a_ref->GetBaseObject();
+		auto* model = base ? base->As<RE::TESModel>() : nullptr;
+		const char* path = model ? model->GetModel() : nullptr;
+		if (!path || !*path) {
+			return false;
+		}
+		const auto lower = Lower(path);
+		return std::any_of(g_set.shaftWords.begin(), g_set.shaftWords.end(), [&](const std::string& w) { return lower.find(w) != std::string::npos; });
+	}
+
+	void MeasureShaft(RE::TESObjectREFR* a_ref)
+	{
+		auto* root = a_ref->Get3D();
+		if (!root) {
+			return;
+		}
+		std::vector<RE::NiPoint3> pts;
+		RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* g) {
+			if (g->name.c_str() && std::string_view(g->name.c_str()).find("EditorMarker") != std::string_view::npos) {
+				return RE::BSVisit::BSVisitControl::kContinue;  // hidden marker shape, not the beam
+			}
+			Vertices(g, pts);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		auto* base = a_ref->GetBaseObject();
+		auto* model = base ? base->As<RE::TESModel>() : nullptr;
+		const auto* file = a_ref->GetFile(0);
+		if (pts.size() < 2) {
+			logger::info("  light shaft {:08X} [{}] ({}): no vertex data, not turned", a_ref->GetFormID(), model ? model->GetModel() : "",
+				file ? file->GetFilename() : "");
+			return;
+		}
+		// long axis: the two points furthest apart (from one end to the other)
+		RE::NiPoint3 c;
+		for (const auto& p : pts) {
+			c += p;
+		}
+		c = c / static_cast<float>(pts.size());
+		auto farthest = [&](const RE::NiPoint3& from) {
+			std::size_t best = 0;
+			float       d = -1;
+			for (std::size_t i = 0; i < pts.size(); ++i) {
+				if (const float e = pts[i].GetDistance(from); e > d) {
+					d = e;
+					best = i;
+				}
+			}
+			return pts[best];
+		};
+		RE::NiPoint3 a = farthest(c), b = farthest(a);
+		if (a.z < b.z) {
+			std::swap(a, b);  // a: top end
+		}
+		RE::NiPoint3 axis = b - a;
+		const float  len = axis.Length();
+		if (len < 10.0f || len > 3000.0f) {
+			logger::info("  light shaft {:08X}: measured length {:.0f}, not turned", a_ref->GetFormID(), len);
+			return;
+		}
+		axis = axis / len;
+		Shaft sh;
+		sh.ref.reset(a_ref);
+		sh.root.reset(root);
+		sh.original = root->local;
+		sh.axis = axis;
+		sh.top = a;
+		g_shafts.push_back(sh);
+		logger::info("  light shaft {:08X} [{}] ({}): length {:.0f}, points ({:.2f}, {:.2f}, {:.2f})", a_ref->GetFormID(),
+			model ? model->GetModel() : "", file ? file->GetFilename() : "", len, axis.x, axis.y, axis.z);
+	}
+
+	// rotation that turns unit vector a onto unit vector b
+	RE::NiMatrix3 Turn(const RE::NiPoint3& a, const RE::NiPoint3& b)
+	{
+		RE::NiPoint3 v = a.Cross(b);
+		const float  c = a.Dot(b);
+		RE::NiMatrix3 m;
+		if (c < -0.9999f) {
+			// opposite: half turn about any axis at right angles
+			RE::NiPoint3 o = std::abs(a.x) < 0.9f ? RE::NiPoint3{ 1, 0, 0 } : RE::NiPoint3{ 0, 1, 0 };
+			RE::NiPoint3 k = a.Cross(o);
+			k.Unitize();
+			for (int i = 0; i < 3; ++i)
+				for (int j = 0; j < 3; ++j)
+					m.entry[i][j] = 2.0f * (&k.x)[i] * (&k.x)[j] - (i == j ? 1.0f : 0.0f);
+			return m;
+		}
+		const float k = 1.0f / (1.0f + c);
+		m.entry[0][0] = v.x * v.x * k + c;
+		m.entry[0][1] = v.x * v.y * k - v.z;
+		m.entry[0][2] = v.x * v.z * k + v.y;
+		m.entry[1][0] = v.y * v.x * k + v.z;
+		m.entry[1][1] = v.y * v.y * k + c;
+		m.entry[1][2] = v.y * v.z * k - v.x;
+		m.entry[2][0] = v.z * v.x * k - v.y;
+		m.entry[2][1] = v.z * v.y * k + v.x;
+		m.entry[2][2] = v.z * v.z * k + c;
+		return m;
+	}
+
+	void RestoreShafts()
+	{
+		for (auto& sh : g_shafts) {
+			if (sh.turned && sh.root && sh.root->parent) {
+				sh.root->local = sh.original;
+				RE::NiUpdateData u{};
+				sh.root->Update(u);
+				sh.turned = false;
+			}
+		}
+	}
+
+	void TurnShafts(const RE::NiPoint3& a_travel)
+	{
+		for (auto& sh : g_shafts) {
+			if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
+				continue;  // its 3D was replaced or unloaded
+			}
+			const auto R = Turn(sh.axis, a_travel);
+			// placed world transform, turned about the top end
+			auto* parent = sh.root->parent;
+			RE::NiTransform placedWorld = parent->world * sh.original;
+			RE::NiTransform turnedWorld = placedWorld;
+			turnedWorld.rotate = R * placedWorld.rotate;
+			turnedWorld.translate = sh.top + R * (placedWorld.translate - sh.top);
+			sh.root->local = parent->world.Invert() * turnedWorld;
+			RE::NiUpdateData u{};
+			sh.root->Update(u);
+			sh.turned = true;
+		}
+	}
+
+	bool Scan(RE::TESObjectCELL* a_cell)
+	{
+		g_windows.clear();
+		RestoreShafts();
+		g_shafts.clear();
+		// the cell's object list is held only while the list is copied
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
+		a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+			if (a_ref && !a_ref->IsDisabled() && !a_ref->IsDeleted()) {
+				refs.emplace_back(a_ref);
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		logger::info("scan {:08X}: {} objects", a_cell->GetFormID(), refs.size());
+		g_roomTurn = 0.0f;
+		g_roomTurnFrom = "no door to the outside found";
+		for (auto& r : refs) {
+			auto* tp = r->extraList.GetByType<RE::ExtraTeleport>();
+			if (!tp || !tp->teleportData) {
+				continue;
+			}
+			auto out = tp->teleportData->linkedDoor.get();
+			if (!out || !out->GetWorldspace()) {
+				continue;  // leads to another interior
+			}
+			auto* back = out->extraList.GetByType<RE::ExtraTeleport>();
+			if (!back || !back->teleportData) {
+				continue;
+			}
+			// walking out: outside you face tp's arrival heading; inside you were facing away from back's arrival heading
+			const float hOutside = tp->teleportData->rotation.z;
+			const float hInside = back->teleportData->rotation.z + kPi;
+			g_roomTurn = std::remainder(hOutside - hInside, 2.0f * kPi);
+			g_roomTurnFrom = std::format("door {:08X} to {:08X}: outside {:.1f}, inside {:.1f}, room turned {:.1f} degrees", r->GetFormID(),
+				out->GetFormID(), hOutside * 180.0f / kPi, hInside * 180.0f / kPi, g_roomTurn * 180.0f / kPi);
+			break;
+		}
+		logger::info("  compass: {}", g_roomTurnFrom);
+		std::size_t           with3D = 0, errors = 0;
+		g_twoSided = 0;
+		RE::NiPoint3          sum;
+		std::set<std::string> seen;
+		for (auto& r : refs) {
+			if (!r->Get3D()) {
+				continue;
+			}
+			++with3D;
+			sum += r->GetPosition();
+			if (IsShaft(r.get())) {
+				MeasureShaft(r.get());
+			}
+			if (const int code = GuardedScanRef(r.get(), &seen); code != 0) {
+				if (errors++ < 5) {
+					logger::error("  error {:08X} reading the 3D of {:08X}", static_cast<std::uint32_t>(code), r->GetFormID());
+				}
+			}
+		}
+		if (with3D == 0) {
+			logger::info("  no object has 3D yet");
+			return false;
+		}
+		g_roomCenter = sum / static_cast<float>(with3D);
+		logger::info("{:08X} '{}': {} windows, {} light shafts ({} objects with 3D, {} errors); {} building pieces made two-sided",
+			a_cell->GetFormID(), a_cell->GetFullName() ? a_cell->GetFullName() : "", g_windows.size(), g_shafts.size(), with3D, errors, g_twoSided);
+		if (g_set.logWindows) {
+			for (const auto& t : seen) {
+				logger::info("  window texture: {}", t);
+			}
+		}
+		return true;
+	}
+
+	RE::NiColor g_sunColor{ 1.0f, 0.9f, 0.75f };
+
+	// where the sun is: unit vector from the room towards the sun, and how strong (0 = night)
+	bool SunNow(RE::NiPoint3& a_toSun, float& a_strength)
+	{
+		auto* cal = RE::Calendar::GetSingleton();
+		if (!cal) {
+			return false;
+		}
+		const float h = cal->GetHour();
+		if (h <= g_set.sunrise || h >= g_set.sunset) {
+			return false;
+		}
+		const float t = (h - g_set.sunrise) / (g_set.sunset - g_set.sunrise);  // 0 sunrise .. 1 sunset
+		const float f = std::sin(t * kPi);                                       // sun height: 0 low .. 1 noon
+		const float elev = f * g_set.maxElevation * kPi / 180.0f;
+		// sunrise in the east (+X), noon in the south (-Y), sunset in the west (-X)
+		// in the world: sunrise in the east (+X), noon in the south (-Y), sunset in the west (-X)
+		const float az = -t * kPi + g_set.northDegrees * kPi / 180.0f;
+		const float wx = std::cos(elev) * std::cos(az), wy = std::cos(elev) * std::sin(az);
+		// into this room's own directions (headings: 0 = +Y, clockwise)
+		const float flat = std::sqrt(wx * wx + wy * wy);
+		const float hRoom = std::atan2(wx, wy) - g_roomTurn;
+		a_toSun = { flat * std::sin(hRoom), flat * std::cos(hRoom), std::sin(elev) };
+		// fades in over the first low-sun hours and out over the last ones
+		const float fade = std::clamp(f / 0.35f, 0.0f, 1.0f);
+		a_strength = g_set.strength * fade * fade * (3.0f - 2.0f * fade);
+		// low sun turns orange
+		const float warm = std::clamp(1.0f - f / 0.5f, 0.0f, 1.0f);
+		g_sunColor = { g_set.red + (1.0f - g_set.red) * warm, g_set.green + (0.55f - g_set.green) * warm,
+			g_set.blue + (0.30f - g_set.blue) * warm };
+		if (g_set.testRed) {
+			g_sunColor = { 1.0f, 0.0f, 0.0f };
+		}
+		return a_strength > 0.01f;
+	}
+
+	RE::NiMatrix3 LookAlong(const RE::NiPoint3& a_dir)
+	{
+		// the frustum light looks along the node's X axis (rotation column 0)
+		RE::NiPoint3 x = a_dir;
+		x.Unitize();
+		RE::NiPoint3 up{ 0, 0, 1 };
+		if (std::abs(x.Dot(up)) > 0.99f) {
+			up = { 0, 1, 0 };
+		}
+		RE::NiPoint3 z = x.Cross(up);
+		z.Unitize();
+		RE::NiPoint3  y = z.Cross(x);
+		RE::NiMatrix3 m;
+		m.entry[0][0] = x.x; m.entry[1][0] = x.y; m.entry[2][0] = x.z;
+		m.entry[0][1] = y.x; m.entry[1][1] = y.y; m.entry[2][1] = y.z;
+		m.entry[0][2] = z.x; m.entry[1][2] = z.y; m.entry[2][2] = z.z;
+		return m;
+	}
+
+	void Place(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root)
+	{
+		const RE::NiPoint3 pos = a_w.center + a_toSun * g_set.distance;
+		if (!a_lit.light) {
+			auto* light = RE::NiPointLight::Create();
+			if (!light) {
+				return;
+			}
+			a_lit.light.reset(light);
+			a_root->AttachChild(light, true);
+			light->local.translate = pos;
+			light->local.rotate = LookAlong(-a_toSun);
+			auto& d = light->GetLightRuntimeData();
+			d.ambient = { 0, 0, 0 };
+			d.diffuse = g_sunColor;
+			const float reach = g_set.distance + g_set.range;
+			d.radius = { reach, reach, reach };
+			d.fade = a_strength;
+			RE::NiUpdateData u{};
+			light->Update(u);
+			RE::ShadowSceneNode::LIGHT_CREATE_PARAMS p{};
+			p.dynamic = true;
+			p.shadowLight = true;
+			p.portalStrict = false;
+			p.affectLand = false;
+			p.affectWater = true;
+			p.neverFades = true;
+			// < pi: spot (frustum) shadow light; just wide enough to cover the window
+			p.fov = std::clamp(2.0f * std::atan(std::max(a_w.size, 20.0f) * g_set.beamScale / g_set.distance), 3.0f * kPi / 180.0f, 2.0f);
+			p.falloff = 1.0f;
+			p.nearDistance = 5.0f;  // the game's default near distance
+			p.depthBias = 0.0f;
+			p.sceneGraphIndex = 0;
+			auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+			logger::info("adding a light for a window at ({:.0f}, {:.0f}, {:.0f})", a_w.center.x, a_w.center.y, a_w.center.z);
+			a_lit.bsLight.reset(ssn ? ssn->AddLight(light, p) : nullptr);
+			a_lit.fov = p.fov;
+			logger::info("light on for a window at ({:.0f}, {:.0f}, {:.0f}), size {:.0f}, cone {:.1f} degrees [{}], strength {:.2f}",
+				a_w.center.x, a_w.center.y, a_w.center.z, a_w.size, p.fov * 180.0f / kPi, a_w.texture, a_strength);
+		} else {
+			a_lit.light->local.translate = pos;
+			a_lit.light->local.rotate = LookAlong(-a_toSun);
+			a_lit.light->GetLightRuntimeData().fade = a_strength;
+			a_lit.light->GetLightRuntimeData().diffuse = g_sunColor;
+			RE::NiUpdateData u{};
+			a_lit.light->Update(u);
+		}
+	}
+
+	std::atomic<bool>                     g_gameReady{ false };
+	std::atomic<bool>                     g_rebuild{ false };
+	std::chrono::steady_clock::time_point g_readyAt;
+
+	bool Busy()
+	{
+		auto* ui = RE::UI::GetSingleton();
+		return !ui || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+	}
+
+	void SetStatus(std::string a_text)
+	{
+		std::lock_guard l(g_statusLock);
+		g_status = std::move(a_text);
+	}
+
+	void Tick()
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (Busy() || !RE::PlayerCharacter::GetSingleton() || !RE::PlayerCharacter::GetSingleton()->Is3DLoaded()) {
+			g_readyAt = now + 5s;
+			return;
+		}
+		if (now < g_readyAt) {
+			return;
+		}
+		if (!g_gameReady) {
+			g_gameReady = true;
+			logger::info("in game: started");
+		}
+		if (g_rebuild.exchange(false)) {
+			RemoveLights();  // the cone is set when a light is made: remake them
+		}
+		if (!g_set.enabled) {
+			if (!g_lit.empty()) {
+				RemoveLights();
+			}
+			RestoreShafts();
+			SetStatus("Off");
+			return;
+		}
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		if (!cell || !cell->IsInteriorCell() || !cell->IsAttached()) {
+			if (g_cell) {
+				RemoveLights();
+				RestoreShafts();
+				g_shafts.clear();
+				g_windows.clear();
+				g_cell = nullptr;
+			}
+			SetStatus("Not in an interior");
+			return;
+		}
+		auto* loaded = cell->GetRuntimeData().loadedData;
+		auto* root = loaded ? loaded->cell3D.get() : nullptr;
+		if (!root) {
+			return;
+		}
+		if (cell != g_cell) {
+			RemoveLights();
+			RestoreShafts();
+			g_shafts.clear();
+			logger::info("in interior {:08X}", cell->GetFormID());
+			g_cell = cell;
+			g_scanTries = 0;
+			g_scanned = false;
+			g_windows.clear();
+		}
+		if (!g_scanned && g_scanTries < 10) {
+			++g_scanTries;
+			g_scanned = Scan(cell);
+		}
+
+		RE::NiPoint3 toSun;
+		float        strength = 0;
+		std::vector<std::pair<float, std::size_t>> pick;
+		const bool sunUp = SunNow(toSun, strength);
+		if (sunUp && g_set.turnShafts) {
+			TurnShafts(-toSun);
+		} else {
+			RestoreShafts();
+		}
+		if (sunUp) {
+			const auto me = player->GetPosition();
+			RE::NiPoint3 flatSun{ toSun.x, toSun.y, 0 };
+			flatSun.Unitize();
+			for (std::size_t i = 0; i < g_windows.size(); ++i) {
+				const auto& w = g_windows[i];
+				const float d = w.center.GetDistance(me);
+				if (d > g_set.nearestWindow) {
+					continue;
+				}
+				RE::NiPoint3 out{ w.center.x - g_roomCenter.x, w.center.y - g_roomCenter.y, 0 };
+				if (out.Length() < 1.0f) {
+					continue;
+				}
+				out.Unitize();
+				if (out.Dot(flatSun) < 0.15f) {
+					continue;  // the sun is on the other side of the building
+				}
+				pick.push_back({ d, i });
+			}
+			std::sort(pick.begin(), pick.end());
+			if (pick.size() > static_cast<std::size_t>(g_set.maxWindows)) {
+				pick.resize(g_set.maxWindows);
+			}
+		}
+		// lights on windows no longer picked go
+		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		for (auto it = g_lit.begin(); it != g_lit.end();) {
+			const bool keep = std::any_of(pick.begin(), pick.end(), [&](const auto& p) { return p.second == it->window; });
+			if (!keep) {
+				if (it->light) {
+					if (ssn) ssn->RemoveLight(it->light.get());
+					if (auto* parent = it->light->parent) parent->DetachChild2(it->light.get());
+				}
+				it = g_lit.erase(it);
+			} else {
+				++it;
+			}
+		}
+		for (const auto& [d, i] : pick) {
+			auto it = std::find_if(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.window == i; });
+			if (it == g_lit.end()) {
+				g_lit.push_back({ i, nullptr, nullptr });
+				it = std::prev(g_lit.end());
+			}
+			Place(*it, g_windows[i], toSun, strength, root);
+		}
+		const char* name = cell->GetFullName();
+		std::string st = std::format("{} - {} windows found, {} lit, {} light shafts", name && *name ? name : "this interior", g_windows.size(),
+			g_lit.size(), g_shafts.size());
+		for (const auto& l : g_lit) {
+			if (l.window < g_windows.size()) {
+				const auto& w = g_windows[l.window];
+				st += std::format("\n  lit window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you", w.center.x, w.center.y, w.center.z,
+					w.center.GetDistance(player->GetPosition()));
+			}
+		}
+		if (strength <= 0.01f) {
+			st += " (no sun now)";
+		} else if (pick.empty()) {
+			st += " (sun on the other side)";
+		} else {
+			st += std::format(" (sun {:.0f}%)", 100.0f * strength / std::max(g_set.strength, 0.01f));
+		}
+		SetStatus(std::move(st));
+	}
+
+	std::atomic<bool> g_run{ false };
+
+	void LogTickError(std::uint32_t a_code)
+	{
+		static int n = 0;
+		if (n++ < 10) {
+			logger::error("error {:08X} in the update; lights taken away", a_code);
+		}
+	}
+
+	void GuardedTick()
+	{
+		std::uint32_t code = 0;
+		__try {
+			Tick();
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			code = GetExceptionCode();
+		}
+		if (code) {
+			LogTickError(code);
+		}
+	}
+
+	void Loop()
+	{
+		while (g_run) {
+			std::this_thread::sleep_for(500ms);
+			if (auto* tasks = SKSE::GetTaskInterface()) {
+				tasks->AddTask([] { GuardedTick(); });
+			}
+		}
+	}
+
+	// ---- F1 menu ----
+	void WriteIni(const wchar_t* a_key, const std::wstring& a_value) { WritePrivateProfileStringW(L"General", a_key, a_value.c_str(), kIniPath); }
+	std::wstring F(float a_v) { return std::format(L"{:.2f}", a_v); }
+
+
+	// ---- room report (F1 "Save room report") ----
+	std::string P3(const RE::NiPoint3& p) { return std::format("({:.1f}, {:.1f}, {:.1f})", p.x, p.y, p.z); }
+
+	std::string FileOf(const RE::TESForm* f)
+	{
+		if (!f) {
+			return "-";
+		}
+		const auto* first = f->GetFile(0);
+		const auto* last = f->GetFile(-1);
+		std::string out = first ? std::string(first->GetFilename()) : std::string("(made in game)");
+		if (last && last != first) {
+			out += " > " + std::string(last->GetFilename());
+		}
+		return out;
+	}
+
+	std::string FormText(const RE::TESForm* f)
+	{
+		if (!f) {
+			return "none";
+		}
+		const char* ed = f->GetFormEditorID();
+		const char* nm = f->GetName();
+		return std::format("{:08X} {} '{}' '{}' [{}]", f->GetFormID(), RE::FormTypeToString(f->GetFormType()), ed ? ed : "", nm ? nm : "",
+			FileOf(f));
+	}
+
+	std::string ModelOf(const RE::TESForm* f)
+	{
+		auto* m = f ? f->As<RE::TESModel>() : nullptr;
+		const char* p = m ? m->GetModel() : nullptr;
+		return p ? p : "";
+	}
+
+	void WriteShape(std::ofstream& o, RE::BSGeometry* g, int depth)
+	{
+		std::string pad(depth * 2, ' ');
+		auto&       rd = g->GetGeometryRuntimeData();
+		auto*       sp = rd.shaderProperty.get();
+		auto*       ap = rd.alphaProperty.get();
+		o << pad << "shape '" << (g->name.c_str() ? g->name.c_str() : "") << "' " << g->GetRTTI()->GetName() << " bound " << P3(g->worldBound.center)
+		  << " r " << std::format("{:.1f}", g->worldBound.radius) << (g->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? " HIDDEN" : "");
+		if (auto* tri = netimmerse_cast<RE::BSTriShape*>(g)) {
+			o << " verts " << tri->GetTrishapeRuntimeData().vertexCount << " tris " << tri->GetTrishapeRuntimeData().triangleCount
+			  << (rd.rendererData && rd.rendererData->rawVertexData ? " (vertex copy kept)" : " (no vertex copy)");
+		}
+		o << "\n";
+		if (sp) {
+			o << pad << "  shader " << sp->GetRTTI()->GetName() << std::format(" flags {:016X}", sp->flags.underlying())
+			  << (sp->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows) ? " castShadows" : "")
+			  << (sp->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided) ? " twoSided" : "");
+			if (auto* lit = netimmerse_cast<RE::BSLightingShaderProperty*>(sp)) {
+				if (auto* mat = static_cast<RE::BSLightingShaderMaterialBase*>(lit->material)) {
+					o << " feature " << static_cast<int>(mat->GetFeature()) << "\n";
+					if (mat->textureSet) {
+						static const char* slot[] = { "diffuse", "normal", "glow/skin", "height", "env", "envmask", "multilayer", "backlight" };
+						for (std::uint32_t t = 0; t < 8; ++t) {
+							const char* path = mat->textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(t));
+							if (path && *path) {
+								o << pad << "    " << slot[t] << ": " << path << "\n";
+							}
+						}
+					}
+				} else {
+					o << "\n";
+				}
+			} else if (auto* eff = netimmerse_cast<RE::BSEffectShaderProperty*>(sp)) {
+				auto* mat = static_cast<RE::BSEffectShaderMaterial*>(eff->material);
+				o << "\n" << pad << "    effect texture: " << (mat ? mat->sourceTexturePath.c_str() : "") << "\n";
+			} else {
+				o << "\n";
+			}
+		}
+		if (ap) {
+			o << pad << "  alpha " << std::format("flags {:04X} threshold {} blend {} test {}", ap->alphaFlags, ap->alphaThreshold, ap->GetAlphaBlending(),
+								   ap->GetAlphaTesting())
+			  << "\n";
+		}
+		const auto tex = Lower(TextureOf(g));
+		if (!tex.empty() && IsWindowTexture(tex)) {
+			o << pad << "  >> counted as WINDOW\n";
+		}
+	}
+
+	void WriteNode(std::ofstream& o, RE::NiAVObject* a_obj, int depth, int& budget)
+	{
+		if (!a_obj || budget-- <= 0) {
+			return;
+		}
+		if (auto* g = a_obj->AsGeometry()) {
+			WriteShape(o, g, depth);
+			return;
+		}
+		if (auto* n = a_obj->AsNode()) {
+			o << std::string(depth * 2, ' ') << "node '" << (n->name.c_str() ? n->name.c_str() : "") << "' " << n->GetRTTI()->GetName()
+			  << (n->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? " HIDDEN" : "") << "\n";
+			for (auto& c : n->GetChildren()) {
+				WriteNode(o, c.get(), depth + 1, budget);
+			}
+		}
+	}
+
+	std::string WriteReport()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		if (!cell) {
+			return "No room: not in game";
+		}
+		auto dir = SKSE::log::log_directory();
+		if (!dir) {
+			return "Could not find the Documents folder";
+		}
+		*dir /= "SunThroughWindows Reports";
+		std::error_code ec;
+		std::filesystem::create_directories(*dir, ec);
+		const auto  now = std::chrono::system_clock::now();
+		const auto  tt = std::chrono::system_clock::to_time_t(now);
+		std::tm     tmv{};
+		localtime_s(&tmv, &tt);
+		const char* ed = cell->GetFormEditorID();
+		std::string name = std::format("Room {} {:04}-{:02}-{:02} {:02}-{:02}-{:02}.txt", ed && *ed ? ed : std::format("{:08X}", cell->GetFormID()),
+			tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+		const auto    path = *dir / name;
+		std::ofstream o(path);
+		if (!o) {
+			return "Could not write " + path.string();
+		}
+
+		o << "SunThroughWindows 15 room report\n";
+		o << "game " << REL::Module::get().version().string() << "\n\n";
+
+		o << "== SETTINGS ==\n";
+		o << std::format("enabled {} windows {} strength {:.2f} beamScale {:.2f} distance {:.0f} range {:.0f} sunHeight {:.0f} sunrise {:.1f} sunset {:.1f}\n",
+			g_set.enabled, g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise, g_set.sunset);
+		o << std::format("windowRange {:.0f} merge {:.0f} north {:.0f} colour {:.2f} {:.2f} {:.2f} wallsBlock {} turnShafts {} testRed {}\n",
+			g_set.nearestWindow, g_set.mergeDistance, g_set.northDegrees, g_set.red, g_set.green, g_set.blue, g_set.wallsBlock, g_set.turnShafts, g_set.testRed);
+		o << "window words:";
+		for (auto& w : g_set.words) o << " [" << w << "]";
+		o << "\nskip words:";
+		for (auto& w : g_set.skipWords) o << " [" << w << "]";
+		o << "\nshaft words:";
+		for (auto& w : g_set.shaftWords) o << " [" << w << "]";
+		o << "\n\n";
+
+		o << "== TIME AND SUN ==\n";
+		auto* cal = RE::Calendar::GetSingleton();
+		o << "game hour " << (cal ? std::format("{:.2f}", cal->GetHour()) : "?") << "\n";
+		RE::NiPoint3 toSun;
+		float        strength = 0;
+		const bool   up = SunNow(toSun, strength);
+		o << "sun up " << up << " toward sun " << P3(toSun) << std::format(" strength {:.2f}", strength) << "\n";
+		if (auto* sky = RE::Sky::GetSingleton()) {
+			o << "weather " << FormText(sky->currentWeather) << "\n";
+		}
+		o << "\n";
+
+		o << "== ROOM ==\n";
+		o << "cell " << FormText(cell) << " interior " << cell->IsInteriorCell() << "\n";
+		if (auto* loc = cell->GetLocation()) {
+			o << "location " << FormText(loc) << "\n";
+		}
+		o << "player at " << P3(player->GetPosition()) << std::format(" facing {:.1f} deg (Z angle)", player->GetAngleZ() * 180.0f / kPi) << "\n";
+		if (auto* cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
+			const auto& r = cam->cameraRoot->world.rotate;
+			o << "camera at " << P3(cam->cameraRoot->world.translate) << " looking " << P3({ r.entry[0][1], r.entry[1][1], r.entry[2][1] }) << "\n";
+		}
+		// what is in the middle of the screen: the game camera's centre line against every shape's triangles
+		if (auto* cam = RE::Main::WorldRootCamera()) {
+			const auto   eye = cam->world.translate;
+			const auto&  r = cam->world.rotate;
+			RE::NiPoint3 fwd{ r.entry[0][0], r.entry[1][0], r.entry[2][0] };  // a camera looks along its X axis
+			fwd.Unitize();
+			o << "game camera at " << P3(eye) << " looking " << P3(fwd) << "\n";
+			struct Hit
+			{
+				float              t;      // distance to the hit (or to the bound centre when the shape has no triangle copy)
+				bool               exact;  // hit a triangle
+				RE::TESObjectREFR* ref;
+				RE::BSGeometry*    geo;
+			};
+			std::vector<Hit> hits;
+			auto rayTri = [&](const RE::NiPoint3& a, const RE::NiPoint3& b, const RE::NiPoint3& c, float& t) {
+				const RE::NiPoint3 e1 = b - a, e2 = c - a;
+				const RE::NiPoint3 p = fwd.Cross(e2);
+				const float        det = e1.Dot(p);
+				if (std::abs(det) < 1e-6f) return false;
+				const float        inv = 1.0f / det;
+				const RE::NiPoint3 s0 = eye - a;
+				const float        u = s0.Dot(p) * inv;
+				if (u < 0.0f || u > 1.0f) return false;
+				const RE::NiPoint3 q = s0.Cross(e1);
+				const float        v = fwd.Dot(q) * inv;
+				if (v < 0.0f || u + v > 1.0f) return false;
+				t = e2.Dot(q) * inv;
+				return t > 1.0f;
+			};
+			cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+				auto* root = ref ? ref->Get3D() : nullptr;
+				if (!root || ref == player) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* g) {
+					const auto& bd = g->worldBound;
+					const auto  d = bd.center - eye;
+					const float tc = d.Dot(fwd);
+					if (bd.radius <= 0.0f || tc < -bd.radius || (d - fwd * tc).Length() > bd.radius) {
+						return RE::BSVisit::BSVisitControl::kContinue;  // the line misses its bounds
+					}
+					auto* tri = netimmerse_cast<RE::BSTriShape*>(g);
+					auto* rd = g->GetGeometryRuntimeData().rendererData;
+					if (tri && rd && rd->rawVertexData && rd->rawIndexData) {
+						auto          desc = g->GetGeometryRuntimeData().vertexDesc;
+						std::uint64_t raw = 0;
+						std::memcpy(&raw, &desc, sizeof(raw));
+						const auto size = static_cast<std::uint32_t>(raw & 0xF) * 4;
+						const auto nv = tri->GetTrishapeRuntimeData().vertexCount;
+						const auto nt = tri->GetTrishapeRuntimeData().triangleCount;
+						auto vert = [&](std::uint16_t i) {
+							RE::NiPoint3 p;
+							std::memcpy(&p.x, rd->rawVertexData + static_cast<std::size_t>(i) * size, 12);
+							return g->world * p;
+						};
+						float best = FLT_MAX;
+						for (std::uint32_t k = 0; k < nt && size >= 12; ++k) {
+							const std::uint16_t i0 = rd->rawIndexData[k * 3], i1 = rd->rawIndexData[k * 3 + 1], i2 = rd->rawIndexData[k * 3 + 2];
+							if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+							float t;
+							if (rayTri(vert(i0), vert(i1), vert(i2), t) && t < best) best = t;
+						}
+						if (best < FLT_MAX) {
+							hits.push_back({ best, true, ref, g });
+						}
+					} else {
+						hits.push_back({ std::max(tc, 0.0f), false, ref, g });
+					}
+					return RE::BSVisit::BSVisitControl::kContinue;
+				});
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+			std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.exact != b.exact ? a.exact : a.t < b.t; });
+			o << "\nIN THE MIDDLE OF THE SCREEN (shapes the centre line really hits, nearest first; then shapes with no triangle copy "
+				 "whose bounds it passes):\n";
+			for (std::size_t i = 0; i < hits.size() && i < 25; ++i) {
+				const auto& h = hits[i];
+				o << std::format("  {} {:.0f} units away: ", h.exact ? "HIT" : "near", h.t) << FormText(h.ref) << " model "
+				  << ModelOf(h.ref->GetBaseObject()) << "\n";
+				WriteShape(o, h.geo, 2);
+			}
+			o << "\n";
+		}
+		if (auto* pick = RE::CrosshairPickData::GetSingleton()) {
+			auto t = pick->GetActiveTarget().get();
+			o << "crosshair on: " << (t ? FormText(t.get()) + " base " + FormText(t->GetBaseObject()) + " model " + ModelOf(t->GetBaseObject()) : std::string("nothing")) << "\n";
+		}
+		o << "\n";
+
+		o << "== DOORS (to work out the building's real compass) ==\n";
+		cell->ForEachReference([&](RE::TESObjectREFR* r) {
+			if (!r) return RE::BSContainer::ForEachResult::kContinue;
+			auto* tp = r->extraList.GetByType<RE::ExtraTeleport>();
+			if (!tp || !tp->teleportData) return RE::BSContainer::ForEachResult::kContinue;
+			auto other = tp->teleportData->linkedDoor.get();
+			o << "door " << FormText(r) << " at " << P3(r->GetPosition()) << std::format(" angleZ {:.1f}", r->GetAngleZ() * 180.0f / kPi) << "\n";
+			o << "  arrive at " << P3(tp->teleportData->position) << std::format(" rotZ {:.1f}", tp->teleportData->rotation.z * 180.0f / kPi) << "\n";
+			if (other) {
+				auto* ws = other->GetWorldspace();
+				auto* oc = other->GetParentCell();
+				o << "  leads to " << FormText(other.get()) << " at " << P3(other->GetPosition())
+				  << std::format(" angleZ {:.1f}", other->GetAngleZ() * 180.0f / kPi) << " in " << (ws ? FormText(ws) : FormText(oc)) << "\n";
+				if (ws) {
+					const float d = (other->GetAngleZ() - r->GetAngleZ()) * 180.0f / kPi;
+					o << std::format("  suggested compass (outside door angle - inside door angle): {:.1f}\n", std::fmod(d + 540.0f, 360.0f) - 180.0f);
+				}
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		o << "\n";
+
+		o << "room compass used: " << g_roomTurnFrom << "\n\n";
+		o << "== WINDOWS FOUND ==\n";
+		o << "room centre " << P3(g_roomCenter) << "\n";
+		for (std::size_t i = 0; i < g_windows.size(); ++i) {
+			const auto& w = g_windows[i];
+			RE::NiPoint3 out{ w.center.x - g_roomCenter.x, w.center.y - g_roomCenter.y, 0 };
+			out.Unitize();
+			RE::NiPoint3 flat{ toSun.x, toSun.y, 0 };
+			flat.Unitize();
+			const bool lit = std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.window == i; });
+			o << std::format("window {} at {} size {:.0f} outward {} sun-facing {:.2f} distance {:.0f} lit {}\n", i, P3(w.center), w.size, P3(out),
+				out.Dot(flat), w.center.GetDistance(player->GetPosition()), lit);
+			for (const auto& pc : w.pieces) o << "  piece " << pc << "\n";
+		}
+		o << "\n== MY LIGHTS ==\n";
+		for (const auto& l : g_lit) {
+			if (!l.light) continue;
+			const auto& d = l.light->GetLightRuntimeData();
+			const auto& r = l.light->world.rotate;
+			o << std::format("window {} light at {} pointing {} cone {:.1f} radius {:.0f} fade {:.2f} colour {:.2f} {:.2f} {:.2f} added {}\n", l.window,
+				P3(l.light->world.translate), P3({ r.entry[0][0], r.entry[1][0], r.entry[2][0] }), l.fov * 180.0f / kPi, d.radius.x, d.fade, d.diffuse.red,
+				d.diffuse.green, d.diffuse.blue, l.bsLight != nullptr);
+		}
+
+		o << "\n== SHADOW-CASTING LIGHTS THE GAME HAS NOW (it draws at most 4) ==\n";
+		if (auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) {
+			auto& rd = ssn->GetRuntimeData();
+			o << "active lights " << rd.activeLights.size() << ", active shadow lights " << rd.activeShadowLights.size() << "\n";
+			for (auto& sl : rd.activeShadowLights) {
+				if (!sl || !sl->light) continue;
+				auto* nl = sl->light.get();
+				const bool mine = std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.light.get() == nl; });
+				o << "  " << (mine ? "MINE " : "") << "at " << P3(nl->world.translate) << std::format(" radius {:.0f}", nl->GetLightRuntimeData().radius.x)
+				  << " parent '" << (nl->parent && nl->parent->name.c_str() ? nl->parent->name.c_str() : "") << "'\n";
+			}
+		}
+
+		o << "\n== LIGHT SHAFTS ==\n";
+		for (const auto& sh : g_shafts) {
+			o << FormText(sh.ref.get()) << " model " << ModelOf(sh.ref->GetBaseObject()) << " top " << P3(sh.top) << " axis " << P3(sh.axis)
+			  << " turned " << sh.turned << "\n";
+		}
+
+		o << "\n== PLACED LIGHTS (LIGH) ==\n";
+		cell->ForEachReference([&](RE::TESObjectREFR* r) {
+			auto* base = r ? r->GetBaseObject() : nullptr;
+			auto* lg = base ? base->As<RE::TESObjectLIGH>() : nullptr;
+			if (!lg) return RE::BSContainer::ForEachResult::kContinue;
+			const auto fl = lg->data.flags.underlying();
+			const char* kind = (fl & (1u << 10)) ? "SPOT SHADOW" : (fl & (1u << 11)) ? "HEMI SHADOW" : (fl & (1u << 12)) ? "OMNI SHADOW" : "no shadow";
+			o << FormText(r) << " base " << FormText(lg) << " at " << P3(r->GetPosition()) << std::format(" radius {} fov {:.0f} ", lg->data.radius, lg->data.fov)
+			  << kind << (r->IsDisabled() ? " DISABLED" : "") << "\n";
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+
+		o << "\n== EVERY OBJECT IN THE ROOM, WITH ITS 3D (shapes, shaders, textures) ==\n";
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
+		cell->ForEachReference([&](RE::TESObjectREFR* r) {
+			if (r) refs.emplace_back(r);
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		for (auto& r : refs) {
+			auto* base = r->GetBaseObject();
+			o << "\nREF " << FormText(r.get()) << "\n  base " << FormText(base) << "\n  model " << ModelOf(base) << "\n  at " << P3(r->GetPosition())
+			  << " angle " << P3(r->GetAngle()) << (r->IsDisabled() ? " DISABLED" : "") << (r->IsDeleted() ? " DELETED" : "") << "\n";
+			auto* root = r->Get3D();
+			if (!root) {
+				o << "  (no 3D loaded)\n";
+				continue;
+			}
+			o << "  3D scale " << root->world.scale << " bound " << P3(root->worldBound.center) << " r " << root->worldBound.radius << "\n";
+			int budget = 400;
+			WriteNode(o, root, 1, budget);
+		}
+
+		o << "\n== PLUGINS (load order) ==\n";
+		if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+			for (auto* f : dh->files) {
+				if (f && f->compileIndex != 0xFF) {
+					o << std::format("{:02X} {:03X} {}\n", f->compileIndex, f->smallFileCompileIndex, f->GetFilename());
+				}
+			}
+		}
+		o.close();
+		logger::info("room report saved: {}", path.string());
+		return "Saved: " + path.string();
+	}
+
+	std::mutex  g_reportLock;
+	std::string g_reportStatus;
+
+	void GuardedReport()
+	{
+		std::string msg;
+		try {
+			msg = WriteReport();
+		} catch (const std::exception& e) {
+			msg = std::string("Report failed: ") + e.what();
+		}
+		RE::SendHUDMessage::ShowHUDMessage(msg.starts_with("Saved") ? "Sun Through Windows: room report saved" : "Sun Through Windows: report failed", nullptr, false);
+		std::lock_guard l(g_reportLock);
+		g_reportStatus = msg;
+	}
+
+	void __stdcall Render()
+	{
+		using namespace ImGuiMCP;
+		{
+			std::lock_guard l(g_statusLock);
+			TextWrapped("%s", g_status.c_str());
+		}
+		SeparatorText("Settings");
+		if (Checkbox("Sunlight through windows", &g_set.enabled)) {
+			WriteIni(L"bEnabled", g_set.enabled ? L"1" : L"0");
+		}
+		if (SliderInt("Windows lit at once", &g_set.maxWindows, 1, 4)) {
+			WriteIni(L"iMaxWindows", std::to_wstring(g_set.maxWindows));
+		}
+		TextDisabled("The game draws at most 4 shadow-casting lights in all; ELFX and torches use some of them.");
+		if (SliderFloat("Brightness", &g_set.strength, 0.2f, 4.0f, "%.2f")) {
+			WriteIni(L"fStrength", F(g_set.strength));
+		}
+		if (SliderFloat("Beam size (x window)", &g_set.beamScale, 0.5f, 3.0f, "%.2f")) {
+			WriteIni(L"fBeamScale", F(g_set.beamScale));
+			g_rebuild = true;
+		}
+		if (Checkbox("Turn the light shafts with the sun", &g_set.turnShafts)) {
+			WriteIni(L"bTurnLightShafts", g_set.turnShafts ? L"1" : L"0");
+		}
+		TextDisabled("Each room's compass comes from its door to the outside; this turns all rooms a bit more.");
+		if (SliderFloat("Turn the compass (degrees)", &g_set.northDegrees, -180.0f, 180.0f, "%.0f")) {
+			WriteIni(L"fNorthDegrees", F(g_set.northDegrees));
+		}
+		TextDisabled("If the sun comes in on the wrong side of a building, turn the compass.");
+		SeparatorText("Room report");
+		TextWrapped("If the sun does not come through a room's windows (modded or unusual windows): put a window in the middle of the screen, then save (no crosshair needed). "
+					"The report records the room, its windows, every object's 3D and textures, doors, lights and settings.");
+		if (Button("Save room report")) {
+			if (auto* tasks = SKSE::GetTaskInterface()) {
+				{
+					std::lock_guard l(g_reportLock);
+					g_reportStatus = "Saving...";
+				}
+				tasks->AddTask([] { GuardedReport(); });
+			}
+		}
+		{
+			std::lock_guard l(g_reportLock);
+			if (!g_reportStatus.empty()) {
+				TextWrapped("%s", g_reportStatus.c_str());
+			}
+		}
+		SeparatorText("Test");
+		Checkbox("Show my lights in red", &g_set.testRed);
+		TextDisabled("Only this mod's light turns red; ELFX's own light beams stay as they are. Not saved.");
+	}
+
+	void RegisterMenu()
+	{
+		if (!SKSEMenuFramework::IsInstalled()) {
+			logger::info("SKSE Menu Framework not installed: no F1 menu page");
+			return;
+		}
+		SKSEMenuFramework::SetSection("Sun Through Windows");
+		SKSEMenuFramework::AddSectionItem("Settings", Render);
+		logger::info("page added to the F1 menu");
+	}
+
+	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
+	{
+		switch (a_msg->type) {
+		case SKSE::MessagingInterface::kPostLoadGame:
+		case SKSE::MessagingInterface::kNewGame:
+			g_readyAt = std::chrono::steady_clock::now() + 5s;
+			break;
+		case SKSE::MessagingInterface::kPreLoadGame:
+			g_gameReady = false;
+			if (auto* tasks = SKSE::GetTaskInterface()) {
+				tasks->AddTask([] {
+					RemoveLights();
+					g_shafts.clear();  // the 3D is about to go: nothing to put back
+					g_windows.clear();
+					g_cell = nullptr;
+				});
+			}
+			break;
+		case SKSE::MessagingInterface::kDataLoaded:
+			RegisterMenu();
+			if (!g_run.exchange(true)) {
+				std::thread(Loop).detach();
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
+{
+	SKSE::Init(a_skse);
+	logger::info("SunThroughWindows 15 loading; game runtime {}", REL::Module::get().version().string());
+	LoadSettings();
+	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
+	return true;
+}

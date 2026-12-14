@@ -1,0 +1,41 @@
+[size=5][b]Sun Through Windows[/b][/size]
+
+Sunlight comes in through interior windows and moves with the time of day. Made with the game's own shadow-casting lights, so it [b]works with ENB[/b] - no Community Shaders needed.
+
+[size=4][b]What it does[/b][/size]
+[list]
+[*]In houses, inns and shops, the sunny windows nearest you get a beam of sunlight fitted to the window. Beams, posts, furniture and people in its path cast shadows.
+[*]The sun moves: morning light on one side of the room, afternoon light on the other. Each room's compass is worked out from its door to the outside, so the sun comes in on the side of the building that really faces it.
+[*]Fades in after sunrise, turns orange in the low evening and morning sun, gone at night.
+[*]The room's light shafts (the dusty haze beams from vanilla and ELFX) turn with the sun.
+[*]No records, no placed objects, nothing goes into your save. Safe to add or remove at any time.
+[/list]
+
+[size=4][b]F1 menu[/b][/size] (SKSE Menu Framework)
+Shows the room, how many windows were found and which are lit. On/off, windows lit at once, brightness, beam size, light shafts on/off, compass turn, and a red test colour to see exactly which light is from this mod.
+
+[b]Save room report[/b]: if a room's windows never get sunlight (modded or unusual windows), go there in daytime, put a window in the middle of the screen and press it. It saves a text file to
+Documents\My Games\Skyrim Special Edition\SKSE\SunThroughWindows Reports\
+Post it (or upload it somewhere and link it) in the comments and I can make that room work.
+
+[size=4][b]Known limits[/b][/size]
+[list]
+[*]Skyrim draws at most 4 shadow-casting lights at once. In busy inns where ELFX lights and torches already use them, the sun may not show from some places.
+[*]Skyrim interiors have no real holes behind their windows, so the beam is fitted to the window instead of being cut by the walls. Windows with slats painted on (Whiterun) give a window-shaped patch of sunlight, not slat stripes.
+[*]Windows are found by their texture name ("window"). Windows with other texture names are not found yet - send a room report.
+[*]Interiors only. Tested in the Bannered Mare, Breezehome and the Winking Skeever.
+[/list]
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]Skyrim SE/AE 1.6.1170
+[*]SKSE64
+[*]Address Library for SKSE Plugins
+[*]SKSE Menu Framework (optional, for the F1 page; without it, use SunThroughWindows.ini)
+[/list]
+
+[size=4][b]Compatibility[/b][/size]
+Works with ENB and with ELFX (its light shafts are turned with the sun). Lighting mods that already use many shadow-casting lights leave less room for the sun (see limits).
+
+[size=4][b]Install[/b][/size]
+Install with MO2 or Vortex, or put SKSE\Plugins\SunThroughWindows.dll and SunThroughWindows.ini in Data.
