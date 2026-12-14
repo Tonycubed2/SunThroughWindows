@@ -1,41 +1,89 @@
 [size=5][b]Sun Through Windows[/b][/size]
 
-Sunlight comes in through interior windows and moves with the time of day. Made with the game's own shadow-casting lights, so it [b]works with ENB[/b] - no Community Shaders needed.
+Sunlight comes in through interior windows and moves with the time of day. It is made with the game's own shadow-casting lights, so it [b]works with ENB[/b]. No Community Shaders needed.
 
 [size=4][b]What it does[/b][/size]
 [list]
-[*]In houses, inns and shops, the sunny windows nearest you get a beam of sunlight fitted to the window. Beams, posts, furniture and people in its path cast shadows.
-[*]The sun moves: morning light on one side of the room, afternoon light on the other. Each room's compass is worked out from its door to the outside, so the sun comes in on the side of the building that really faces it.
-[*]Fades in after sunrise, turns orange in the low evening and morning sun, gone at night.
-[*]The room's light shafts (the dusty haze beams from vanilla and ELFX) turn with the sun.
-[*]No records, no placed objects, nothing goes into your save. Safe to add or remove at any time.
+[*][b]Sunbeams through windows.[/b] In houses, inns and shops, the sunny windows nearest you each get a beam of sunlight shaped to fit that window. Beams, posts, furniture and people in its path cast real shadows.
+[*][b]The sun moves.[/b] Morning light falls on one side of the room, afternoon light on the other, and the patch of sunlight slides across the floor as the hours pass.
+[*][b]Each room knows which way it faces.[/b] Skyrim interiors are not lined up with the world outside. The mod works out each room's compass from its door to the outside and the matching door outdoors, so the sun comes in on the side of the building that really faces it.
+[*][b]Time of day and weather.[/b] The light fades in after sunrise, is brightest at midday, turns warm orange in the low morning and evening sun, and is gone at night.
+[*][b]Light shafts turn with the sun.[/b] The dusty haze beams in rooms (vanilla and ELFX) are turned to point the way the sunlight is really coming in.
+[*][b]Only the nearest windows.[/b] Skyrim can only draw a few shadow-casting lights at once, so the mod picks the sunny windows closest to you and changes them as you walk around.
+[*][b]Nothing goes into your save.[/b] No ESP, no records, no placed objects, no scripts. Safe to add or remove at any time.
 [/list]
 
 [size=4][b]F1 menu[/b][/size] (SKSE Menu Framework)
-Shows the room, how many windows were found and which are lit. On/off, windows lit at once, brightness, beam size, light shafts on/off, compass turn, and a red test colour to see exactly which light is from this mod.
+[list]
+[*]Shows the room you are in, how many windows were found, and which ones are lit right now.
+[*]On/off switch.
+[*]Sliders: how many windows are lit at once (1-4), brightness, beam size.
+[*]Light shafts on/off.
+[*]Compass turn slider, for a room whose sun comes in from the wrong side.
+[*][b]Red test colour[/b]: makes this mod's light bright red so you can see exactly which light is from this mod and which is from your other lighting mods.
+[*][b]Save room report[/b] (see below).
+[/list]
+Every setting is saved to SunThroughWindows.ini, so it also works without SKSE Menu Framework by editing that file. The INI also has the extra settings: how far from you windows are lit, the highest sun angle that still comes in, and the sunrise and sunset hours.
 
-[b]Save room report[/b]: if a room's windows never get sunlight (modded or unusual windows), go there in daytime, put a window in the middle of the screen and press it. It saves a text file to
-Documents\My Games\Skyrim Special Edition\SKSE\SunThroughWindows Reports\
-Post it (or upload it somewhere and link it) in the comments and I can make that room work.
+[size=4][b]Room report - help me fix rooms that don't work[/b][/size]
+If a room's windows never get sunlight (modded windows, unusual windows, or a building from another mod):
+[list=1]
+[*]Go to that room in the daytime.
+[*]Open the F1 menu and press [b]Save room report[/b].
+[*]Post the file in the comments, or upload it somewhere and link it.
+[/list]
+The report is saved to:
+[code]Documents\My Games\Skyrim Special Edition\SKSE\SunThroughWindows Reports\[/code]
+It holds everything needed to fix that room: your settings, the time, sun and weather, the room and its doors, every window found, the lights in the room, the light shafts, every object in the room with its meshes and textures, and your load order. No crosshair is needed, and you don't have to aim at anything.
 
 [size=4][b]Known limits[/b][/size]
 [list]
-[*]Skyrim draws at most 4 shadow-casting lights at once. In busy inns where ELFX lights and torches already use them, the sun may not show from some places.
-[*]Skyrim interiors have no real holes behind their windows, so the beam is fitted to the window instead of being cut by the walls. Windows with slats painted on (Whiterun) give a window-shaped patch of sunlight, not slat stripes.
-[*]Windows are found by their texture name ("window"). Windows with other texture names are not found yet - send a room report.
-[*]Interiors only. Tested in the Bannered Mare, Breezehome and the Winking Skeever.
+[*][b]4 shadow lights.[/b] Skyrim draws at most 4 shadow-casting lights at once. In busy inns where ELFX lights, torches and fireplaces already use them, the sun may not show from some spots in the room.
+[*][b]No holes behind windows.[/b] Skyrim interiors have solid walls behind their windows, so the beam is shaped to the window instead of being cut by the walls. Windows with slats painted on (Whiterun) give a window-shaped patch of sunlight, not slat stripes.
+[*][b]Windows are found by texture name[/b] ("window"). Windows whose textures have other names are not found yet. Send a room report and I'll add them.
+[*][b]Interiors only.[/b] Outdoors already has the game's sun shadows.
+[*]Tested in the Bannered Mare, Breezehome and the Winking Skeever.
 [/list]
+
+[size=4][b]Test rooms[/b][/size]
+Open the console (~) and type one of these, then wait in the room or change the time with [i]set gamehour to 9[/i] (morning) or [i]set gamehour to 16[/i] (afternoon):
+[code]coc WhiterunBanneredMare
+coc WhiterunBreezehome
+coc SolitudeWinkingSkeever[/code]
 
 [size=4][b]Requirements[/b][/size]
 [list]
 [*]Skyrim SE/AE 1.6.1170
-[*]SKSE64
-[*]Address Library for SKSE Plugins
-[*]SKSE Menu Framework (optional, for the F1 page; without it, use SunThroughWindows.ini)
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/30379]SKSE64[/url]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/32444]Address Library for SKSE Plugins[/url]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/120352]SKSE Menu Framework[/url] (optional, for the F1 menu; without it, use SunThroughWindows.ini)
 [/list]
 
 [size=4][b]Compatibility[/b][/size]
-Works with ENB and with ELFX (its light shafts are turned with the sun). Lighting mods that already use many shadow-casting lights leave less room for the sun (see limits).
+[list]
+[*][b]ENB:[/b] works. That is what it was made for.
+[*][b]ELFX:[/b] works. Its light shafts are turned with the sun.
+[*][b]Lighting mods[/b] that add many shadow-casting lights leave less room for the sun (see the 4-light limit above).
+[*][b]Community Shaders:[/b] not needed. The light is the game's own, so it should show there too, but I play with ENB and have not tested it.
+[/list]
 
 [size=4][b]Install[/b][/size]
-Install with MO2 or Vortex, or put SKSE\Plugins\SunThroughWindows.dll and SunThroughWindows.ini in Data.
+Install with MO2 or Vortex. For a manual install, put [i]SKSE\Plugins\SunThroughWindows.dll[/i] and [i]SKSE\Plugins\SunThroughWindows.ini[/i] in your Data folder.
+
+[size=4][b]Uninstall[/b][/size]
+Remove the mod. Nothing is left in your save.
+
+[size=4][b]Source code[/b][/size]
+[url=https://github.com/Tonycubed2/SunThroughWindows]github.com/Tonycubed2/SunThroughWindows[/url]
+
+[size=4][b]How AI was used[/b][/size]
+Sun Through Windows was made by tonycubed2 working together with Anthropic's Claude (an AI assistant). I decided what the mod should do, set the requirements, built every DLL on my own PC and tested it in my own heavily modded game with ENB. Claude wrote the C++ source code to those requirements, checked how the game's lights, shadows and meshes really work against the game's own code, and fixed the build errors and problems I reported back.
+
+[size=4][b]License[/b][/size]
+Sun Through Windows is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+Sun Through Windows is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details: [url=https://www.gnu.org/licenses/gpl-3.0.html]gnu.org/licenses/gpl-3.0.html[/url]
+
+Sun Through Windows is built with [url=https://github.com/alandtse/CommonLibVR/tree/ng]CommonLibSSE NG[/url], which is licensed under the GPL-3.0-or-later WITH the Modding Exception AND the GPL-3.0 Linking Exception (with Corresponding Source). Because Sun Through Windows links CommonLibSSE NG, Sun Through Windows is released under the GPL-3.0-or-later, and its complete source code is available at the GitHub link below. It also links [url=https://github.com/TsudaKageyu/minhook]MinHook[/url] (BSD 2-Clause License, Copyright (C) 2009-2017 Tsuda Kageyu). The SKSE Menu Framework API header it includes is MIT licensed.
+
+GitHub: [url=https://github.com/Tonycubed2/SunThroughWindows]https://github.com/Tonycubed2/SunThroughWindows[/url]
