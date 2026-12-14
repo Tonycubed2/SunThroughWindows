@@ -1,0 +1,19 @@
+name: Check Nexus key
+
+# Manual only: checks that NEXUSMODS_API_KEY is in the nexus environment and that Nexus accepts it. Uploads nothing.
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    environment: nexus
+    steps:
+      - name: Check key
+        env:
+          KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
+          code=$(curl -s -o r.json -w '%{http_code}' -H "apikey: $KEY" https://api.nexusmods.com/v1/users/validate.json)
+          if [ "$code" != "200" ]; then echo "::error::Nexus refused the key (HTTP $code)"; exit 1; fi
+          echo "Key OK for Nexus user: $(jq -r .name r.json)"
