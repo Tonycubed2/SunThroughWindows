@@ -7,7 +7,7 @@ Sunlight comes in through interior windows and moves with the time of day. It is
 [*][b]Sunbeams through windows.[/b] In houses, inns and shops, the sunny windows nearest you each get a beam of sunlight shaped to fit that window. Beams, posts, furniture and people in its path cast real shadows.
 [*][b]The sun moves.[/b] Morning light falls on one side of the room, afternoon light on the other, and the patch of sunlight slides across the floor as the hours pass.
 [*][b]Each room knows which way it faces.[/b] Skyrim interiors are not lined up with the world outside. The mod works out each room's compass from its door to the outside and the matching door outdoors, so the sun comes in on the side of the building that really faces it.
-[*][b]Time of day and weather.[/b] The light fades in after sunrise, is brightest at midday, turns warm orange in the low morning and evening sun, and is gone at night.
+[*][b]Time of day.[/b] The light fades in after sunrise, is brightest at midday, turns warm orange in the low morning and evening sun, and is gone at night.
 [*][b]Light shafts turn with the sun.[/b] The dusty haze beams in rooms (vanilla and ELFX) are turned to point the way the sunlight is really coming in.
 [*][b]Only the nearest windows.[/b] Skyrim can only draw a few shadow-casting lights at once, so the mod picks the sunny windows closest to you and changes them as you walk around.
 [*][b]Nothing goes into your save.[/b] No ESP, no records, no placed objects, no scripts. Safe to add or remove at any time.
@@ -72,9 +72,6 @@ Install with MO2 or Vortex. For a manual install, put [i]SKSE\Plugins\SunThrough
 
 [size=4][b]Uninstall[/b][/size]
 Remove the mod. Nothing is left in your save.
-
-[size=4][b]Source code[/b][/size]
-[url=https://github.com/Tonycubed2/SunThroughWindows]github.com/Tonycubed2/SunThroughWindows[/url]
 
 [size=4][b]How AI was used[/b][/size]
 Sun Through Windows was made by tonycubed2 working together with Anthropic's Claude (an AI assistant). I decided what the mod should do, set the requirements, built every DLL on my own PC and tested it in my own heavily modded game with ENB. Claude wrote the C++ source code to those requirements, checked how the game's lights, shadows and meshes really work against the game's own code, and fixed the build errors and problems I reported back.
