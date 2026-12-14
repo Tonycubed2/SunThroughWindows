@@ -131,6 +131,8 @@ namespace
 		bool        wallsBlock = false;
 		bool        turnShafts = true;
 		bool        patternShadows = true;  // the window's frame and lead lines show in its sunlight
+		bool        beams = true;           // a dusty light beam from each sunlit window down to its sunlight
+		std::string beamModel = "Effects\\Ambient\\FXAmbBeamDust01.nif";
 		std::vector<std::string> shaftWords{ "fxambbeam", "lightbeam", "fxlightrays", "lightray" };
 	} g_set;
 
@@ -193,6 +195,8 @@ namespace
 		g_set.wallsBlock = GetPrivateProfileIntW(L"General", L"bWallsBlockSun", 0, kIniPath) != 0;
 		g_set.turnShafts = GetPrivateProfileIntW(L"General", L"bTurnLightShafts", 1, kIniPath) != 0;
 		g_set.patternShadows = GetPrivateProfileIntW(L"General", L"bWindowPatternShadows", 1, kIniPath) != 0;
+		g_set.beams = GetPrivateProfileIntW(L"General", L"bLightBeams", 1, kIniPath) != 0;
+		g_set.beamModel = s(L"sBeamModel", g_set.beamModel);
 		g_set.shaftWords = Split(s(L"sShaftWords", "fxambbeam, lightbeam, fxlightrays, lightray"));
 		logger::info("Settings: on={} windows={} strength={} beam={} distance={} range={} sunHeight={} day {}-{}h", g_set.enabled,
 			g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise,
@@ -215,7 +219,19 @@ namespace
 		RE::NiPointer<RE::NiPointLight> light;
 		RE::NiPointer<RE::BSLight>      bsLight;
 		float                           fov = 0;
+		RE::NiPointer<RE::NiAVObject>   beam;        // its light beam mesh (a copy of g_set.beamModel), when it has one
+		RE::NiPoint3                    beamTravel;  // the sun direction the beam was last aimed along
+		float                           beamLength = 0;
 	};
+
+	void RemoveBeam(Lit& a_l)
+	{
+		if (a_l.beam && a_l.beam->parent) {
+			a_l.beam->parent->DetachChild2(a_l.beam.get());
+		}
+		a_l.beam.reset();
+		a_l.beamLength = 0;
+	}
 
 	RE::TESObjectCELL*  g_cell = nullptr;
 	std::vector<Window> g_windows;
@@ -306,6 +322,7 @@ namespace
 	{
 		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
 		for (auto& l : g_lit) {
+			RemoveBeam(l);
 			if (l.light) {
 				if (ssn) {
 					ssn->RemoveLight(l.light.get());
@@ -584,6 +601,118 @@ namespace
 			sh.turned = true;
 			sh.lastTravel = a_travel;
 		}
+	}
+
+	// ---- light beams: a copy of a vanilla light beam mesh from each sunlit window to where its sunlight lands ----
+	RE::NiPointer<RE::NiNode> g_beamModel;  // the loaded model (shared: only copies are placed)
+	bool                      g_beamTried = false;
+	RE::NiPoint3              g_beamTop, g_beamAxis;  // in the model's own space: its top end and its long axis (downwards)
+	float                     g_beamLen = 0;
+
+	bool LoadBeamModel()
+	{
+		if (g_beamTried) {
+			return g_beamModel != nullptr;
+		}
+		g_beamTried = true;
+		RE::NiPointer<RE::NiNode>              m;
+		const RE::BSModelDB::DBTraits::ArgsType args{};
+		const auto err = RE::BSModelDB::Demand(g_set.beamModel.c_str(), m, args);
+		if (err != RE::BSResource::ErrorCode::kNone || !m) {
+			logger::info("light beams: could not load {} (error {})", g_set.beamModel, static_cast<int>(err));
+			return false;
+		}
+		RE::NiUpdateData u{};
+		m->Update(u);
+		std::vector<RE::NiPoint3> pts;
+		RE::BSVisit::TraverseScenegraphGeometries(m.get(), [&](RE::BSGeometry* g) {
+			if (g->name.c_str() && std::string_view(g->name.c_str()).find("EditorMarker") != std::string_view::npos) {
+				return RE::BSVisit::BSVisitControl::kContinue;
+			}
+			Vertices(g, pts);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		if (pts.size() < 2) {
+			logger::info("light beams: {} has no vertex data", g_set.beamModel);
+			return false;
+		}
+		const auto inv = m->world.Invert();
+		for (auto& p : pts) {
+			p = inv * p;  // into the model's own space
+		}
+		RE::NiPoint3 c;
+		for (const auto& p : pts) {
+			c += p;
+		}
+		c = c / static_cast<float>(pts.size());
+		auto farthest = [&](const RE::NiPoint3& from) {
+			std::size_t best = 0;
+			float       d = -1;
+			for (std::size_t i = 0; i < pts.size(); ++i) {
+				if (const float e = pts[i].GetDistance(from); e > d) {
+					d = e;
+					best = i;
+				}
+			}
+			return pts[best];
+		};
+		RE::NiPoint3 a = farthest(c), b = farthest(a);
+		if (a.z < b.z) {
+			std::swap(a, b);
+		}
+		g_beamLen = (b - a).Length();
+		if (g_beamLen < 10.0f) {
+			logger::info("light beams: {} is too small ({:.0f})", g_set.beamModel, g_beamLen);
+			return false;
+		}
+		g_beamAxis = (b - a) / g_beamLen;
+		g_beamTop = a;
+		g_beamModel = m;
+		logger::info("light beams: {} loaded, length {:.0f}, axis ({:.2f}, {:.2f}, {:.2f})", g_set.beamModel, g_beamLen, g_beamAxis.x,
+			g_beamAxis.y, g_beamAxis.z);
+		return true;
+	}
+
+	// the beam of a lit window: from the window along the sunlight down to the floor (the player's feet height)
+	void PlaceBeam(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, float a_floorZ)
+	{
+		const RE::NiPoint3 travel = -a_toSun;
+		const bool         want = g_set.beams && a_strength > 0.15f && travel.z < -0.05f && a_w.center.z - a_floorZ > 60.0f;
+		// a light shaft of the room (vanilla, ELFX) already at this window: no second one
+		const bool hasShaft = std::any_of(g_shafts.begin(), g_shafts.end(), [&](const Shaft& sh) { return sh.top.GetDistance(a_w.center) < 250.0f; });
+		if (!want || hasShaft || !LoadBeamModel()) {
+			if (a_lit.beam) {
+				a_lit.beam->SetAppCulled(true);
+			}
+			return;
+		}
+		const float len = std::clamp((a_w.center.z - a_floorZ) / -travel.z, 80.0f, 2500.0f);
+		if (!a_lit.beam) {
+			auto* copy = netimmerse_cast<RE::NiAVObject*>(g_beamModel->Clone());
+			if (!copy) {
+				return;
+			}
+			a_lit.beam.reset(copy);
+			copy->name = "SunThroughWindows beam";
+			a_root->AttachChild(copy, true);
+		}
+		a_lit.beam->SetAppCulled(false);
+		if (a_lit.beamLength > 0 && std::abs(a_lit.beamLength - len) < 5.0f && a_lit.beamTravel.Dot(travel) > 0.99996f) {
+			return;  // the sun has hardly moved
+		}
+		// world: rotate the model's axis onto the sunlight, scale its length to reach the floor, its top at the window
+		const float   sc = len / g_beamLen;
+		const auto    R = Turn(g_beamAxis, travel);
+		RE::NiTransform world;
+		world.rotate = R;
+		world.scale = sc;
+		world.translate = a_w.center - R * (g_beamTop * sc);
+		auto* parent = a_lit.beam->parent;
+		a_lit.beam->local = parent ? parent->world.Invert() * world : world;
+		RE::NiUpdateData u{};
+		a_lit.beam->Update(u);
+		a_lit.beamTravel = travel;
+		a_lit.beamLength = len;
 	}
 
 	void RemoveCasters()
@@ -1003,6 +1132,7 @@ namespace
 		for (auto it = g_lit.begin(); it != g_lit.end();) {
 			const bool keep = std::any_of(pick.begin(), pick.end(), [&](const auto& p) { return p.second == it->window; });
 			if (!keep) {
+				RemoveBeam(*it);
 				if (it->light) {
 					if (ssn) ssn->RemoveLight(it->light.get());
 					if (auto* parent = it->light->parent) parent->DetachChild2(it->light.get());
@@ -1019,6 +1149,7 @@ namespace
 				it = std::prev(g_lit.end());
 			}
 			Place(*it, g_windows[i], toSun, strength, root);
+			PlaceBeam(*it, g_windows[i], toSun, strength, root, player->GetPosition().z);
 		}
 		const char* name = cell->GetFullName();
 		std::string st = std::format("{} - {} windows found, {} lit, {} light shafts", name && *name ? name : "this interior", g_windows.size(),
@@ -1523,6 +1654,10 @@ namespace
 		if (Checkbox("Turn the light shafts with the sun", &g_set.turnShafts)) {
 			WriteIni(L"bTurnLightShafts", g_set.turnShafts ? L"1" : L"0");
 		}
+		if (Checkbox("Light beams from sunlit windows", &g_set.beams)) {
+			WriteIni(L"bLightBeams", g_set.beams ? L"1" : L"0");
+		}
+		TextDisabled("A dusty light beam from each sunlit window down to its sunlight (not where the room already has one).");
 		if (Checkbox("Window pattern in the sunlight", &g_set.patternShadows)) {
 			WriteIni(L"bWindowPatternShadows", g_set.patternShadows ? L"1" : L"0");
 		}
