@@ -19,6 +19,9 @@
 //   from the window texture (frame and lead lines solid, glass see-through), casts the window's pattern into its sunlight.
 //   Light beams (dusty shafts) from sunlit windows down to where the sunlight lands, found with a Havok ray along the
 //   sunlight (first surface facing up), not the player's feet height, which cut the beams short when standing upstairs.
+//   Beams dimmed to fBeamGlow (F1 slider "Light beam brightness"; the vanilla mesh shows almost white); the room's own
+//   light shafts at a window with one of our beams are hidden while it shows (they made white blots; v4 test skipped
+//   our beam there instead, so most windows had none).
 // 3 (Nexus): license files (LICENSE.txt, README.txt with the copyright and GPL notice) in the download; same DLL as 2.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
@@ -135,6 +138,7 @@ namespace
 		bool        patternShadows = true;  // the window's frame and lead lines show in its sunlight
 		bool        beams = true;           // a dusty light beam from each sunlit window down to its sunlight
 		std::string beamModel = "Effects\\Ambient\\FXAmbBeamDust01.nif";
+		float       beamGlow = 0.35f;       // how bright the light beams are (1 = as bright as the mesh is made)
 		std::vector<std::string> shaftWords{ "fxambbeam", "lightbeam", "fxlightrays", "lightray" };
 	} g_set;
 
@@ -199,6 +203,7 @@ namespace
 		g_set.patternShadows = GetPrivateProfileIntW(L"General", L"bWindowPatternShadows", 1, kIniPath) != 0;
 		g_set.beams = GetPrivateProfileIntW(L"General", L"bLightBeams", 1, kIniPath) != 0;
 		g_set.beamModel = s(L"sBeamModel", g_set.beamModel);
+		g_set.beamGlow = std::clamp(f(L"fBeamGlow", g_set.beamGlow), 0.05f, 1.5f);
 		g_set.shaftWords = Split(s(L"sShaftWords", "fxambbeam, lightbeam, fxlightrays, lightray"));
 		logger::info("Settings: on={} windows={} strength={} beam={} distance={} range={} sunHeight={} day {}-{}h", g_set.enabled,
 			g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise,
@@ -443,6 +448,7 @@ namespace
 		RE::NiPoint3                     top;       // world position of its top end (as placed)
 		bool                             turned = false;
 		RE::NiPoint3                     lastTravel;  // sun direction it was last turned to
+		bool                             hidden = false;  // hidden while one of our light beams shines at its window
 	};
 	std::vector<Shaft> g_shafts;
 
@@ -576,6 +582,10 @@ namespace
 	void RestoreShafts()
 	{
 		for (auto& sh : g_shafts) {
+			if (sh.hidden && sh.root) {
+				sh.root->SetAppCulled(false);
+				sh.hidden = false;
+			}
 			if (sh.turned && sh.root && sh.root->parent) {
 				sh.root->local = sh.original;
 				RE::NiUpdateData u{};
@@ -679,6 +689,49 @@ namespace
 		return true;
 	}
 
+	// the beam copy gets its own material (copies share the model's), with its glow turned down to fBeamGlow:
+	// the vanilla beam mesh is made for dim dungeon haze and shows almost white in a sunlit room
+	void DimBeam(RE::NiAVObject* a_beam)
+	{
+		RE::BSVisit::TraverseScenegraphGeometries(a_beam, [&](RE::BSGeometry* g) {
+			auto* prop = netimmerse_cast<RE::BSEffectShaderProperty*>(g->GetGeometryRuntimeData().shaderProperty.get());
+			auto* src = prop ? static_cast<RE::BSEffectShaderMaterial*>(prop->material) : nullptr;
+			if (!src) {
+				return RE::BSVisit::BSVisitControl::kContinue;
+			}
+			if (auto* mat = static_cast<RE::BSEffectShaderMaterial*>(src->Create())) {
+				mat->CopyMembers(src);
+				mat->baseColorScale = src->baseColorScale * g_set.beamGlow;
+				prop->SetMaterial(mat, true);  // the property keeps its own copy
+				mat->~BSEffectShaderMaterial();
+				RE::free(mat);
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+	}
+
+	// a room light shaft (vanilla, ELFX) at a window with one of our beams is hidden while the beam shows: they are
+	// short haze puffs made for a fixed look, and two at one window show as a white blot
+	void HideShaftsUnderBeams(const std::vector<Lit>& a_lit)
+	{
+		for (auto& sh : g_shafts) {
+			if (!sh.root) {
+				continue;
+			}
+			bool under = false;
+			for (const auto& l : a_lit) {
+				if (l.beam && !l.beam->GetAppCulled() && l.window < g_windows.size() && sh.top.GetDistance(g_windows[l.window].center) < 250.0f) {
+					under = true;
+					break;
+				}
+			}
+			if (under != sh.hidden) {
+				sh.root->SetAppCulled(under);
+				sh.hidden = under;
+			}
+		}
+	}
+
 	// where the sunlight from a window lands: a Havok ray from the window along the sunlight, through the room's world.
 	// Only a surface that faces up counts (a floor, a table top); walls and the sides of rafters are passed through,
 	// so the beam goes all the way down even when the player stands or flies high above the floor.
@@ -722,9 +775,7 @@ namespace
 	{
 		const RE::NiPoint3 travel = -a_toSun;
 		const bool         want = g_set.beams && a_strength > 0.15f && travel.z < -0.05f && a_w.center.z - a_floorZ > 60.0f;
-		// a light shaft of the room (vanilla, ELFX) already at this window: no second one
-		const bool hasShaft = std::any_of(g_shafts.begin(), g_shafts.end(), [&](const Shaft& sh) { return sh.top.GetDistance(a_w.center) < 250.0f; });
-		if (!want || hasShaft || !LoadBeamModel()) {
+		if (!want || !LoadBeamModel()) {
 			if (a_lit.beam) {
 				a_lit.beam->SetAppCulled(true);
 			}
@@ -738,6 +789,7 @@ namespace
 			}
 			a_lit.beam.reset(copy);
 			copy->name = "SunThroughWindows beam";
+			DimBeam(copy);
 			a_root->AttachChild(copy, true);
 		}
 		a_lit.beam->SetAppCulled(false);
@@ -1208,6 +1260,7 @@ namespace
 			}
 			PlaceBeam(*it, g_windows[i], toSun, strength, root, it->floorZ);
 		}
+		HideShaftsUnderBeams(g_lit);
 		const char* name = cell->GetFullName();
 		std::string st = std::format("{} - {} windows found, {} lit, {} light shafts", name && *name ? name : "this interior", g_windows.size(),
 			g_lit.size(), g_shafts.size());
@@ -1714,7 +1767,13 @@ namespace
 		if (Checkbox("Light beams from sunlit windows", &g_set.beams)) {
 			WriteIni(L"bLightBeams", g_set.beams ? L"1" : L"0");
 		}
-		TextDisabled("A dusty light beam from each sunlit window down to its sunlight (not where the room already has one).");
+		TextDisabled("A dusty light beam from each sunlit window down to where its sunlight lands.");
+		if (SliderFloat("Light beam brightness", &g_set.beamGlow, 0.05f, 1.5f, "%.2f")) {
+			WriteIni(L"fBeamGlow", F(g_set.beamGlow));
+			for (auto& l : g_lit) {
+				RemoveBeam(l);  // made again with the new brightness
+			}
+		}
 		if (Checkbox("Window pattern in the sunlight", &g_set.patternShadows)) {
 			WriteIni(L"bWindowPatternShadows", g_set.patternShadows ? L"1" : L"0");
 		}
