@@ -74,7 +74,9 @@ Install with MO2 or Vortex. For a manual install, put [i]SKSE\Plugins\SunThrough
 Remove the mod. Nothing is left in your save.
 
 [size=4][b]How AI was used[/b][/size]
-Sun Through Windows was made by tonycubed2 working together with Anthropic's Claude (an AI assistant). I decided what the mod should do, set the requirements, built every DLL on my own PC and tested it in my own heavily modded game with ENB. Claude wrote the C++ source code to those requirements, checked how the game's lights, shadows and meshes really work against the game's own code, and fixed the build errors and problems I reported back.
+[b]The mod:[/b] Sun Through Windows was made by tonycubed2 working together with Anthropic's Claude (an AI assistant). I decided what the mod should do, set the requirements, built every DLL on my own PC and tested it in my own heavily modded game with ENB. Claude wrote the C++ source code to those requirements, checked how the game's lights, shadows and meshes really work against the game's own code, and fixed the build errors and problems I reported back.
+
+[b]The pictures:[/b] All screenshots are my own, taken in my own game. AI was used to turn my screenshots into the banner and the main picture for this page (cropping, layout, title text and image touch-up). The sunlight shown in them is what the mod really does in game; it was not painted in or added by AI.
 
 [size=4][b]License[/b][/size]
 Sun Through Windows is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
