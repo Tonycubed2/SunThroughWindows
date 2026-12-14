@@ -1,4 +1,6 @@
-// SunThroughWindows 2
+// SunThroughWindows 3
+// 3 (Nexus): window pattern shadows - an invisible copy of each window piece just outside it, alpha-tested with a mask made
+//   from the window texture (frame and lead lines solid, glass see-through), casts the window's pattern into its sunlight.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
 //   while the frame was being drawn. Light shafts are only turned in rooms with a door to the outside (no compass =
@@ -74,12 +76,13 @@
 
 #include <cfloat>
 #include <filesystem>
+#include <map>
 #include <set>
 
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 2, 0, 0, 0 },
+	.Version = REL::Version{ 3, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -110,6 +113,7 @@ namespace
 		bool        testRed = false;
 		bool        wallsBlock = false;
 		bool        turnShafts = true;
+		bool        patternShadows = true;  // the window's frame and lead lines show in its sunlight
 		std::vector<std::string> shaftWords{ "fxambbeam", "lightbeam", "fxlightrays", "lightray" };
 	} g_set;
 
@@ -171,6 +175,7 @@ namespace
 		g_set.logWindows = GetPrivateProfileIntW(L"General", L"bLogWindows", 1, kIniPath) != 0;
 		g_set.wallsBlock = GetPrivateProfileIntW(L"General", L"bWallsBlockSun", 0, kIniPath) != 0;
 		g_set.turnShafts = GetPrivateProfileIntW(L"General", L"bTurnLightShafts", 1, kIniPath) != 0;
+		g_set.patternShadows = GetPrivateProfileIntW(L"General", L"bWindowPatternShadows", 1, kIniPath) != 0;
 		g_set.shaftWords = Split(s(L"sShaftWords", "fxambbeam, lightbeam, fxlightrays, lightray"));
 		logger::info("Settings: on={} windows={} strength={} beam={} distance={} range={} sunHeight={} day {}-{}h", g_set.enabled,
 			g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise,
@@ -204,6 +209,43 @@ namespace
 	float       g_roomTurn = 0.0f;     // radians: world heading = room heading + g_roomTurn
 	std::string g_roomTurnFrom = "no door to the outside found";
 	bool        g_haveCompass = false;  // false: no door to the outside, so no sun direction for this room
+
+	// ---- window pattern shadows ----
+	// For each window piece whose texture has a mask (Data\textures\sunthroughwindows\<the window texture's path>), an
+	// invisible copy is put just outside it: same shape, two-sided, alpha-tested with the mask (frame and lead lines solid,
+	// glass see-through), casting shadow. The sun light comes from outside, so the frame's shadow lands in the room.
+	struct MaskPiece
+	{
+		RE::NiPointer<RE::BSGeometry> geo;
+		std::string                   mask;
+	};
+	std::vector<MaskPiece>                     g_maskPieces;
+	std::vector<RE::NiPointer<RE::BSGeometry>> g_casters;
+	RE::NiPointer<RE::NiAlphaProperty>         g_alphaTemplate;  // any alpha property of the room, copied for the casters
+	bool                                       g_castersOn = false;
+
+	std::string MaskFor(const std::string& a_lowerTex)
+	{
+		static std::map<std::string, std::string> cache;
+		if (auto it = cache.find(a_lowerTex); it != cache.end()) {
+			return it->second;
+		}
+		std::string rel = a_lowerTex;
+		std::replace(rel.begin(), rel.end(), '/', '\\');
+		if (rel.rfind("data\\", 0) == 0) {
+			rel = rel.substr(5);
+		}
+		if (rel.rfind("textures\\", 0) == 0) {
+			rel = rel.substr(9);
+		}
+		std::string path = "textures\\sunthroughwindows\\" + rel;
+		std::error_code ec;
+		if (!std::filesystem::exists(std::filesystem::path("Data") / path, ec)) {
+			path.clear();
+		}
+		cache[a_lowerTex] = path;
+		return path;
+	}
 	std::mutex          g_statusLock;
 	std::string         g_status = "Not in an interior";
 
@@ -304,6 +346,9 @@ namespace
 		into->pieces.push_back(std::format("{:08X} / {} / {}", g_curRef ? g_curRef->GetFormID() : 0, a_geo->name.c_str() ? a_geo->name.c_str() : "",
 			tex));
 		a_seen.insert(tex);
+		if (auto mask = MaskFor(tex); !mask.empty()) {
+			g_maskPieces.push_back({ RE::NiPointer<RE::BSGeometry>(a_geo), std::move(mask) });
+		}
 	}
 
 	std::size_t g_twoSided = 0;
@@ -318,6 +363,11 @@ namespace
 		auto*      base = a_ref->GetBaseObject();
 		const bool building = g_set.wallsBlock && base && base->Is(RE::FormType::Static);
 		RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* g) {
+			if (!g_alphaTemplate) {
+				if (auto* ap = g->GetGeometryRuntimeData().alphaProperty.get()) {
+					g_alphaTemplate.reset(ap);
+				}
+			}
 			if (building) {
 				// the roof and walls must block light coming from outside: draw them two-sided into the shadow map
 				if (auto* sp = g->GetGeometryRuntimeData().shaderProperty.get()) {
@@ -519,8 +569,116 @@ namespace
 		}
 	}
 
+	void RemoveCasters()
+	{
+		for (auto& c : g_casters) {
+			if (c && c->parent) {
+				c->parent->DetachChild2(c.get());
+			}
+		}
+		g_casters.clear();
+		g_castersOn = false;
+	}
+
+	// makes one caster; returns it attached to the piece's parent, or null
+	RE::BSGeometry* MakeCasterRaw(RE::BSGeometry* a_piece, const char* a_mask, const RE::NiPoint3& a_worldOffset)
+	{
+		auto* parent = a_piece->parent;
+		auto* srcProp = netimmerse_cast<RE::BSLightingShaderProperty*>(a_piece->GetGeometryRuntimeData().shaderProperty.get());
+		auto* srcMat = srcProp ? static_cast<RE::BSLightingShaderMaterialBase*>(srcProp->material) : nullptr;
+		if (!parent || !srcMat || !srcMat->textureSet || !g_alphaTemplate) {
+			return nullptr;
+		}
+		auto* geo = netimmerse_cast<RE::BSGeometry*>(a_piece->Clone());
+		auto* prop = netimmerse_cast<RE::BSLightingShaderProperty*>(srcProp->Clone());
+		auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(g_alphaTemplate->Clone());
+		if (!geo || !prop || !alpha) {
+			return nullptr;
+		}
+		// same textures as the window, but the mask as the colour texture (its alpha: frame solid, glass see-through)
+		auto* ts = RE::BSShaderTextureSet::Create();
+		for (std::uint32_t t = 0; t < static_cast<std::uint32_t>(RE::BSTextureSet::Texture::kTotal); ++t) {
+			if (const char* path = srcMat->textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(t)); path && *path) {
+				ts->SetTexturePath(static_cast<RE::BSTextureSet::Texture>(t), path);
+			}
+		}
+		ts->SetTexturePath(RE::BSTextureSet::Texture::kDiffuse, a_mask);
+		if (auto* mat = static_cast<RE::BSLightingShaderMaterialBase*>(srcMat->Create())) {
+			mat->CopyMembers(srcMat);
+			mat->ClearTextures();
+			mat->OnLoadTextureSet(0, ts);
+			prop->SetMaterial(mat, true);  // the property keeps its own copy
+			mat->~BSLightingShaderMaterialBase();
+			RE::free(mat);
+		}
+		prop->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kCastShadows, true);
+		prop->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kTwoSided, true);
+		alpha->SetAlphaBlending(false);
+		alpha->SetAlphaTesting(true);
+		alpha->alphaThreshold = 128;
+		auto& rd = geo->GetGeometryRuntimeData();
+		rd.shaderProperty.reset(prop);
+		rd.alphaProperty.reset(alpha);
+		prop->SetupGeometry(geo);
+		prop->FinishSetupGeometry(geo);
+		geo->name = "SunThroughWindows caster";
+		geo->local = a_piece->local;
+		const float sc = parent->world.scale != 0.0f ? parent->world.scale : 1.0f;
+		geo->local.translate += (parent->world.rotate.Transpose() * a_worldOffset) / sc;
+		parent->AttachChild(geo, true);
+		RE::NiUpdateData u{};
+		geo->Update(u);
+		return geo;
+	}
+
+	RE::BSGeometry* GuardedMakeCaster(RE::BSGeometry* a_piece, const char* a_mask, const RE::NiPoint3* a_offset, std::uint32_t* a_code)
+	{
+		__try {
+			return MakeCasterRaw(a_piece, a_mask, *a_offset);
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			*a_code = GetExceptionCode();
+			return nullptr;
+		}
+	}
+
+	void MakeCasters()
+	{
+		RemoveCasters();
+		g_castersOn = true;
+		if (g_maskPieces.empty()) {
+			return;
+		}
+		if (!g_alphaTemplate) {
+			logger::info("  window pattern shadows: no alpha property in this room to copy; none made");
+			return;
+		}
+		std::size_t errors = 0;
+		for (auto& mp : g_maskPieces) {
+			if (!mp.geo || !mp.geo->parent) {
+				continue;
+			}
+			// just outside the window, so the window panel hides it from inside the room
+			RE::NiPoint3 out{ mp.geo->worldBound.center.x - g_roomCenter.x, mp.geo->worldBound.center.y - g_roomCenter.y, 0 };
+			if (out.Length() < 1.0f) {
+				continue;
+			}
+			out.Unitize();
+			const RE::NiPoint3 offset = out * 3.0f;
+			std::uint32_t      code = 0;
+			if (auto* c = GuardedMakeCaster(mp.geo.get(), mp.mask.c_str(), &offset, &code)) {
+				g_casters.emplace_back(c);
+			} else if (code && errors++ < 5) {
+				logger::error("  error {:08X} making the pattern caster for {}", code, mp.mask);
+			}
+		}
+		logger::info("  window pattern shadows: {} of {} window pieces", g_casters.size(), g_maskPieces.size());
+	}
+
 	bool Scan(RE::TESObjectCELL* a_cell)
 	{
+		RemoveCasters();
+		g_maskPieces.clear();
+		g_alphaTemplate.reset();
 		g_windows.clear();
 		RestoreShafts();
 		g_shafts.clear();
@@ -583,6 +741,9 @@ namespace
 			return false;
 		}
 		g_roomCenter = sum / static_cast<float>(with3D);
+		if (g_set.patternShadows) {
+			MakeCasters();
+		}
 		logger::info("{:08X} '{}': {} windows, {} light shafts ({} objects with 3D, {} errors); {} building pieces made two-sided",
 			a_cell->GetFormID(), a_cell->GetFullName() ? a_cell->GetFullName() : "", g_windows.size(), g_shafts.size(), with3D, errors, g_twoSided);
 		if (g_set.logWindows) {
@@ -736,6 +897,9 @@ namespace
 				RemoveLights();
 			}
 			RestoreShafts();
+			if (!g_casters.empty()) {
+				RemoveCasters();
+			}
 			SetStatus("Off");
 			return;
 		}
@@ -745,6 +909,8 @@ namespace
 			if (g_cell) {
 				RemoveLights();
 				RestoreShafts();
+				RemoveCasters();
+				g_maskPieces.clear();
 				g_shafts.clear();
 				g_windows.clear();
 				g_cell = nullptr;
@@ -760,6 +926,8 @@ namespace
 		if (cell != g_cell) {
 			RemoveLights();
 			RestoreShafts();
+			RemoveCasters();
+			g_maskPieces.clear();
 			g_shafts.clear();
 			logger::info("in interior {:08X}", cell->GetFormID());
 			g_cell = cell;
@@ -770,6 +938,13 @@ namespace
 		if (!g_scanned && g_scanTries < 10) {
 			++g_scanTries;
 			g_scanned = Scan(cell);
+		}
+		if (g_scanned && g_set.patternShadows != g_castersOn) {
+			if (g_set.patternShadows) {
+				MakeCasters();
+			} else {
+				RemoveCasters();
+			}
 		}
 
 		RE::NiPoint3 toSun;
@@ -1046,7 +1221,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 2 room report\n";
+		o << "SunThroughWindows 3 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -1197,6 +1372,12 @@ namespace
 		o << "\n";
 
 		o << "room compass used: " << g_roomTurnFrom << "\n\n";
+		o << "window pattern shadows: " << (g_set.patternShadows ? "on" : "off") << ", " << g_casters.size() << " casters made for "
+		  << g_maskPieces.size() << " window pieces with a mask, alpha template " << (g_alphaTemplate ? "found" : "none") << "\n";
+		for (const auto& mp : g_maskPieces) {
+			o << "  mask " << mp.mask << "\n";
+		}
+		o << "\n";
 		o << "== WINDOWS FOUND ==\n";
 		o << "room centre " << P3(g_roomCenter) << "\n";
 		for (std::size_t i = 0; i < g_windows.size(); ++i) {
@@ -1325,6 +1506,10 @@ namespace
 		if (Checkbox("Turn the light shafts with the sun", &g_set.turnShafts)) {
 			WriteIni(L"bTurnLightShafts", g_set.turnShafts ? L"1" : L"0");
 		}
+		if (Checkbox("Window pattern in the sunlight", &g_set.patternShadows)) {
+			WriteIni(L"bWindowPatternShadows", g_set.patternShadows ? L"1" : L"0");
+		}
+		TextDisabled("The window's frame and lead lines show in its patch of sunlight (windows with a pattern mask).");
 		TextDisabled("Each room's compass comes from its door to the outside; this turns all rooms a bit more.");
 		if (SliderFloat("Turn the compass (degrees)", &g_set.northDegrees, -180.0f, 180.0f, "%.0f")) {
 			WriteIni(L"fNorthDegrees", F(g_set.northDegrees));
@@ -1373,6 +1558,9 @@ namespace
 			g_gameReady = false;
 			// sent on the main thread before the load starts: take the lights away now
 			RemoveLights();
+			RemoveCasters();
+			g_maskPieces.clear();
+			g_alphaTemplate.reset();
 			g_shafts.clear();  // the 3D is about to go: nothing to put back
 			g_windows.clear();
 			g_cell = nullptr;
@@ -1389,7 +1577,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 2 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows 3 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	if (!InstallMainUpdateHook()) {
 		return true;
