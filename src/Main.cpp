@@ -732,12 +732,14 @@ namespace
 	// close to the opening (its own frame, slats, the rafters right under it) and the undersides of beams are passed
 	// through, so a beam is not cut off by the timber around the opening it shines through.
 	// bhkWorld::PickObject (vfunc 0x33, 0x140e86560 in 1.6.1170) takes the world's read lock itself.
-	bool ReachAlong(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_from, const RE::NiPoint3& a_dir, float& a_dist)
+	bool ReachAlong(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_from, const RE::NiPoint3& a_dir, float& a_dist, std::string& a_how)
 	{
 		auto* world = a_cell ? a_cell->GetbhkWorld() : nullptr;
 		if (!world) {
+			a_how = "no Havok world";
 			return false;
 		}
+		a_how.clear();
 		const float  hs = RE::bhkWorld::GetWorldScale();
 		const float  start = 20.0f;
 		RE::NiPoint3 from = a_from + a_dir * start;
@@ -752,6 +754,7 @@ namespace
 			world->PickObject(pick);
 			const float f = pick.rayOutput.hitFraction;
 			if (!pick.rayOutput.HasHit() || !(f >= 0.0f && f < 1.0f)) {
+				a_how += std::format("no hit after {:.0f}", gone);
 				return false;
 			}
 			const float        step = (maxLen - gone) * f;
@@ -761,8 +764,10 @@ namespace
 			_mm_store_ps(n, pick.rayOutput.normal.quad);
 			if (n[2] > 0.7f || (dist > 150.0f && std::abs(n[2]) < 0.3f)) {
 				a_dist = dist;
+				a_how += std::format("{} at {:.0f} (z {:.0f})", n[2] > 0.7f ? "floor" : "wall", dist, hit.z);
 				return true;
 			}
+			a_how += std::format("passed {:.0f} (normal z {:.2f}); ", dist, n[2]);
 			gone = dist + 5.0f;
 			from = hit + a_dir * 5.0f;
 		}
@@ -770,8 +775,10 @@ namespace
 	}
 
 	// a beam from a_top along the sunlight to where it lands; hidden when it should not show
+	std::uint32_t g_beamLogs = 0;  // beam lines written to the log (capped)
+
 	void PlaceBeam(Beam& a_b, const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun, bool a_want, RE::NiNode* a_root,
-		RE::TESObjectCELL* a_cell, float a_fallbackZ)
+		RE::TESObjectCELL* a_cell, float a_fallbackZ, const std::string& a_what)
 	{
 		const RE::NiPoint3 travel = -a_toSun;
 		if (!a_want || travel.z > -0.05f || !LoadBeamModel()) {
@@ -781,9 +788,16 @@ namespace
 			return;
 		}
 		if (!a_b.haveReach || a_b.reachTravel.Dot(travel) < 0.99996f) {
-			float d = 0;
-			if (!ReachAlong(a_cell, a_top, travel, d)) {
+			float       d = 0;
+			std::string how;
+			if (!ReachAlong(a_cell, a_top, travel, d, how)) {
 				d = (a_top.z - a_fallbackZ) / -travel.z;  // nothing found along the ray: down to the player's feet height
+				how += std::format(" - used your feet height: {:.0f}", d);
+			}
+			if (g_beamLogs < 600) {
+				++g_beamLogs;
+				logger::info("beam {}: top ({:.0f}, {:.0f}, {:.0f}), sun travel ({:.2f}, {:.2f}, {:.2f}), reach {:.0f} [{}], mesh {}", a_what, a_top.x,
+					a_top.y, a_top.z, travel.x, travel.y, travel.z, d, how, std::clamp(d, 80.0f, 2500.0f));
 			}
 			a_b.reach = d;
 			a_b.reachTravel = travel;
@@ -830,6 +844,21 @@ namespace
 	// top along the sunlight all the way to where the light lands. Windows that have a room shaft get no second beam.
 	void ShaftBeams(bool a_sunUp, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, RE::TESObjectCELL* a_cell, float a_feetZ)
 	{
+		static int lastShown = -1;
+		int        shown = 0;
+		struct Count
+		{
+			int& n;
+			int& last;
+			std::size_t total;
+			~Count()
+			{
+				if (n != last) {
+					logger::info("room shafts: {} of {} replaced by our beams now", n, total);
+					last = n;
+				}
+			}
+		} count{ shown, lastShown, g_shafts.size() };
 		RE::NiPoint3 flatSun{ a_toSun.x, a_toSun.y, 0 };
 		flatSun.Unitize();
 		for (auto& sh : g_shafts) {
@@ -841,8 +870,9 @@ namespace
 				RE::NiPoint3 out{ sh.top.x - g_roomCenter.x, sh.top.y - g_roomCenter.y, 0 };
 				want = out.Length() >= 1.0f && (out / out.Length()).Dot(flatSun) >= 0.15f;  // on the sunny side
 			}
-			PlaceBeam(sh.beam, sh.top, a_toSun, want, a_root, a_cell, a_feetZ);
+			PlaceBeam(sh.beam, sh.top, a_toSun, want, a_root, a_cell, a_feetZ, std::format("room shaft {:08X}", sh.ref ? sh.ref->GetFormID() : 0));
 			const bool hide = sh.beam.Showing();
+			shown += hide ? 1 : 0;
 			if (hide != sh.hidden) {
 				sh.root->SetAppCulled(hide);
 				sh.hidden = hide;
@@ -1290,7 +1320,7 @@ namespace
 			}
 			Place(*it, g_windows[i], toSun, strength, root);
 			PlaceBeam(it->beam, g_windows[i].center, toSun, g_set.beams && strength > 0.15f && !ShaftAt(g_windows[i].center), root, cell,
-				player->GetPosition().z);
+				player->GetPosition().z, std::format("window ({:.0f}, {:.0f}, {:.0f})", g_windows[i].center.x, g_windows[i].center.y, g_windows[i].center.z));
 		}
 		ShaftBeams(sunUp, toSun, strength, root, cell, player->GetPosition().z);
 		const char* name = cell->GetFullName();
