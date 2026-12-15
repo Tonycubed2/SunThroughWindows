@@ -1,9 +1,12 @@
 import sys,os,numpy as np
 from PIL import Image, ImageFilter
 import dds
-P={'dlc2thirskwindow01':(0.92,40,3),'farmwindowinterior01':(0.78,20,3),'riftenwindows02':(0.78,20,3),'shipwindow01':(0.9,40,3),
+P={'dlc2thirskwindow01':(0.92,40,5),'farmwindowinterior01':(0.78,20,5),'riftenwindows02':(0.78,20,5),'shipwindow01':(0.9,40,3),
  'swindow01':(0.9,40,3),'swindow02':(0.9,40,3),'swindow03':(0.85,40,3),'swindow04':(0.85,40,3),'whwindow03':(0.85,24,5),
- 'whwindow1':(0.8,24,3),'whwindowmaps':(0.8,30,3),'winterholdwindow01':(0.85,30,3),'winterholdwindow02':(0.85,30,3),'wrwindows01':(0.93,60,3)}
+ 'whwindow1':(0.8,24,5),'whwindowmaps':(0.8,30,3),'winterholdwindow01':(0.85,30,5),'winterholdwindow02':(0.85,30,5),'wrwindows01':(0.88,40,5)}
+# cleaner masks (blur 2, 5-pixel speck removal): the windows with broad bars. The Solitude/ship/Whiterun-map windows
+# keep blur 1, 3 pixels: their fine lead lines vanish with blur 2
+BLUR2={'wrwindows01','farmwindowinterior01','riftenwindows02','whwindow1','whwindow03','dlc2thirskwindow01','winterholdwindow01','winterholdwindow02'}
 import glob
 for p in glob.glob('vanilla/textures/**/*.dds',recursive=True):
     name=os.path.basename(p)[:-4]
@@ -12,7 +15,7 @@ for p in glob.glob('vanilla/textures/**/*.dds',recursive=True):
     im=Image.open(p).convert('L'); w0,h0=im.size
     tw=min(1024,w0); th=int(tw*h0/w0); im=im.resize((tw,th),Image.LANCZOS)
     n=tw
-    Lb=np.asarray(im.filter(ImageFilter.GaussianBlur(1.0)),float)
+    Lb=np.asarray(im.filter(ImageFilter.GaussianBlur(2.0 if name in BLUR2 else 1.0)),float)
     mean=np.asarray(im.filter(ImageFilter.GaussianBlur(max(3,n/div))),float)
     frame=(Lb<k*mean)|(Lb<18)
     f=Image.fromarray((frame*255).astype('uint8'))

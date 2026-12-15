@@ -1,1 +1,8 @@
-Version 3: license files added to the download, as the GPL-3.0 license of CommonLibSSE NG requires: SKSE\Plugins\SunThroughWindows\LICENSE.txt (the full GPL-3.0 text) and README.txt (copyright, GPL notice and the link to the source code). The DLL and INI are the same as version 2: nothing to change in your game.
+Version 4:
+- Window pattern in the sunlight: the frame and lead lines of the window now show in its patch of sunlight (an invisible copy of each window piece just outside it, cut by a mask made from the window's texture). Masks for the vanilla windows of Whiterun, Solitude, Windhelm, Riften, Winterhold, farmhouses, ships and Thirsk. F1: "Window pattern in the sunlight".
+- Light beams: visible rays of sunlight from sunny windows and roof openings (the slats in inn roofs) down to where the light lands. They turn with the sun, come down at least 60 degrees and reach the ground floor; a wall stops them. The room's own short haze pieces (vanilla, ELFX) are hidden while a ray takes their place, and come back at night.
+- The beams use the mod's own mesh (meshes\SunThroughWindows\beam.nif): the vanilla beam faded to black halfway down and had a cloud texture; this one is even all the way down, warm sunlight colour, no dust blot.
+- F1: "Light beams from sunlit windows" on/off, "Light beam steepness" and "Light beam brightness" sliders.
+- New INI settings: bWindowPatternShadows, bLightBeams, fBeamGlow, fBeamSteepness, sBeamModel.
+- Each beam is written to SunThroughWindows.log (where it starts, how far it goes, what stops it) when bLogWindows=1, so a room report shows why a beam is short.
+- The download now has meshes and textures folders as well as SKSE: install with your mod manager as usual.

@@ -847,7 +847,7 @@ namespace
 				d = 0;  // the ray meets nothing at all: it starts outside the room's walls, so no beam (was: down to the feet height)
 				how += " - no beam";
 			}
-			if (g_beamLogs < 600) {
+			if (g_set.logWindows && g_beamLogs < 200) {
 				++g_beamLogs;
 				logger::info("beam {}: top ({:.0f}, {:.0f}, {:.0f}), sun travel ({:.2f}, {:.2f}, {:.2f}), reach {:.0f} [{}], mesh {}", a_what, a_top.x,
 					a_top.y, a_top.z, travel.x, travel.y, travel.z, d, how, std::clamp(d, 80.0f, 2500.0f));
@@ -906,7 +906,7 @@ namespace
 			std::size_t total;
 			~Count()
 			{
-				if (n != last) {
+				if (n != last && g_set.logWindows) {
 					logger::info("room shafts: {} of {} replaced by our beams now", n, total);
 					last = n;
 				}
