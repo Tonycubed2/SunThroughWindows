@@ -26,6 +26,9 @@
 //   air): on the sunny side each is hidden and a beam goes from its top along the sunlight to where it lands (ray: up
 //   facing surface or a wall; the timber right at the opening is passed through). Windows with a room shaft get no
 //   second beam.
+//   Own beam mesh meshes\SunThroughWindows\beam.nif (the vanilla one, which fades to black halfway down and has a cloud
+//   texture: now the same brightness all the way down, plain texture, warm color, no dust sheet); beams come down at
+//   least fBeamSteepness (60) degrees and go through upper floors to the lowest floor, like hand-placed window rays.
 // 3 (Nexus): license files (LICENSE.txt, README.txt with the copyright and GPL notice) in the download; same DLL as 2.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
@@ -141,8 +144,9 @@ namespace
 		bool        turnShafts = true;
 		bool        patternShadows = true;  // the window's frame and lead lines show in its sunlight
 		bool        beams = true;           // a dusty light beam from each sunlit window down to its sunlight
-		std::string beamModel = "Effects\\Ambient\\FXAmbBeamDust01.nif";
-		float       beamGlow = 0.35f;       // how bright the light beams are (1 = as bright as the mesh is made)
+		std::string beamModel = "SunThroughWindows\\beam.nif";
+		float       beamGlow = 0.6f;        // how bright the light beams are (1 = as bright as the mesh is made)
+		float       beamSteep = 60.0f;      // the beams come down at least this steeply (degrees below level)
 		std::vector<std::string> shaftWords{ "fxambbeam", "lightbeam", "fxlightrays", "lightray" };
 	} g_set;
 
@@ -207,7 +211,8 @@ namespace
 		g_set.patternShadows = GetPrivateProfileIntW(L"General", L"bWindowPatternShadows", 1, kIniPath) != 0;
 		g_set.beams = GetPrivateProfileIntW(L"General", L"bLightBeams", 1, kIniPath) != 0;
 		g_set.beamModel = s(L"sBeamModel", g_set.beamModel);
-		g_set.beamGlow = std::clamp(f(L"fBeamGlow", g_set.beamGlow), 0.05f, 1.5f);
+		g_set.beamGlow = std::clamp(f(L"fBeamGlow", g_set.beamGlow), 0.05f, 2.0f);
+		g_set.beamSteep = std::clamp(f(L"fBeamSteepness", g_set.beamSteep), 0.0f, 89.0f);
 		g_set.shaftWords = Split(s(L"sShaftWords", "fxambbeam, lightbeam, fxlightrays, lightray"));
 		logger::info("Settings: on={} windows={} strength={} beam={} distance={} range={} sunHeight={} day {}-{}h", g_set.enabled,
 			g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise,
@@ -706,11 +711,17 @@ namespace
 		return true;
 	}
 
-	// the beam copy gets its own material (copies share the model's), with its glow turned down to fBeamGlow:
-	// the vanilla beam mesh is made for dim dungeon haze and shows almost white in a sunlit room
+	// The beam copy: its dust specks (a camera-facing sheet of DustTiny, which shows as a blot when the beam is scaled
+	// up) are hidden, and the beam itself gets its own material (copies share the model's): warm sunlight color, no
+	// greyscale-to-palette tint (the vanilla palette is a cold fog blue), glow set by fBeamGlow.
 	void DimBeam(RE::NiAVObject* a_beam)
 	{
 		RE::BSVisit::TraverseScenegraphGeometries(a_beam, [&](RE::BSGeometry* g) {
+			const std::string_view nm = g->name.c_str() ? g->name.c_str() : "";
+			if (nm.find("Dust") != std::string_view::npos || nm.find("EditorMarker") != std::string_view::npos) {
+				g->SetAppCulled(true);
+				return RE::BSVisit::BSVisitControl::kContinue;
+			}
 			auto* prop = netimmerse_cast<RE::BSEffectShaderProperty*>(g->GetGeometryRuntimeData().shaderProperty.get());
 			auto* src = prop ? static_cast<RE::BSEffectShaderMaterial*>(prop->material) : nullptr;
 			if (!src) {
@@ -719,18 +730,21 @@ namespace
 			if (auto* mat = static_cast<RE::BSEffectShaderMaterial*>(src->Create())) {
 				mat->CopyMembers(src);
 				mat->baseColorScale = src->baseColorScale * g_set.beamGlow;
+				mat->baseColor.red = 1.0f;
+				mat->baseColor.green = 0.9f;
+				mat->baseColor.blue = 0.72f;
 				prop->SetMaterial(mat, true);  // the property keeps its own copy
 				mat->~BSEffectShaderMaterial();
 				RE::free(mat);
 			}
+			prop->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kGrayscaleToPaletteColor, false);
 			return RE::BSVisit::BSVisitControl::kContinue;
 		});
 	}
 
 	// How far the sunlight goes from a window or roof opening: a Havok ray along the sunlight through the room's world.
-	// It ends on a surface facing up (floor, table top), or on a wall (a steep surface more than 150 units out). Hits
-	// close to the opening (its own frame, slats, the rafters right under it) and the undersides of beams are passed
-	// through, so a beam is not cut off by the timber around the opening it shines through.
+	// It goes through upper floors and timber down to the lowest floor under it (the beams are meant to reach the
+	// ground floor, like hand-placed window rays), and only a wall (a steep surface more than 150 units out) stops it.
 	// bhkWorld::PickObject (vfunc 0x33, 0x140e86560 in 1.6.1170) takes the world's read lock itself.
 	bool ReachAlong(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_from, const RE::NiPoint3& a_dir, float& a_dist, std::string& a_how)
 	{
@@ -745,7 +759,8 @@ namespace
 		RE::NiPoint3 from = a_from + a_dir * start;
 		float        gone = start;
 		const float  maxLen = 3000.0f;
-		for (int tries = 0; tries < 10 && gone < maxLen; ++tries) {
+		float        lastFloor = 0;
+		for (int tries = 0; tries < 16 && gone < maxLen; ++tries) {
 			const RE::NiPoint3 to = from + a_dir * (maxLen - gone);
 			RE::bhkPickData    pick{};
 			pick.rayInput.from = RE::hkVector4(from.x * hs, from.y * hs, from.z * hs, 0.0f);
@@ -754,6 +769,11 @@ namespace
 			world->PickObject(pick);
 			const float f = pick.rayOutput.hitFraction;
 			if (!pick.rayOutput.HasHit() || !(f >= 0.0f && f < 1.0f)) {
+				if (lastFloor > 0) {
+					a_dist = lastFloor;
+					a_how += std::format("lowest floor at {:.0f}", lastFloor);
+					return true;
+				}
 				a_how += std::format("no hit after {:.0f}", gone);
 				return false;
 			}
@@ -762,14 +782,26 @@ namespace
 			const float        dist = gone + step;
 			alignas(16) float n[4];
 			_mm_store_ps(n, pick.rayOutput.normal.quad);
-			if (n[2] > 0.7f || (dist > 150.0f && std::abs(n[2]) < 0.3f)) {
+			if (dist > 150.0f && std::abs(n[2]) < 0.3f) {
 				a_dist = dist;
-				a_how += std::format("{} at {:.0f} (z {:.0f})", n[2] > 0.7f ? "floor" : "wall", dist, hit.z);
+				a_how += std::format("wall at {:.0f} (z {:.0f})", dist, hit.z);
 				return true;
+			}
+			if (n[2] > 0.7f) {
+				lastFloor = dist;
+				a_how += std::format("floor {:.0f} (z {:.0f}); ", dist, hit.z);
+				gone = dist + 5.0f;
+				from = hit + a_dir * 5.0f;
+				continue;
 			}
 			a_how += std::format("passed {:.0f} (normal z {:.2f}); ", dist, n[2]);
 			gone = dist + 5.0f;
 			from = hit + a_dir * 5.0f;
+		}
+		if (lastFloor > 0) {
+			a_dist = lastFloor;
+			a_how += std::format("lowest floor at {:.0f}", lastFloor);
+			return true;
 		}
 		return false;
 	}
@@ -780,7 +812,17 @@ namespace
 	void PlaceBeam(Beam& a_b, const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun, bool a_want, RE::NiNode* a_root,
 		RE::TESObjectCELL* a_cell, float a_fallbackZ, const std::string& a_what)
 	{
-		const RE::NiPoint3 travel = -a_toSun;
+		// along the sunlight sideways, but at least fBeamSteepness degrees down, so it comes down into the room
+		RE::NiPoint3 travel = -a_toSun;
+		{
+			const float minDown = std::sin(g_set.beamSteep * kPi / 180.0f);
+			RE::NiPoint3 flat{ travel.x, travel.y, 0 };
+			const float  fl = flat.Length();
+			if (-travel.z < minDown && fl > 0.001f && travel.z < 0.0f) {
+				flat = flat / fl;
+				travel = flat * std::sqrt(1.0f - minDown * minDown) + RE::NiPoint3{ 0, 0, -minDown };
+			}
+		}
 		if (!a_want || travel.z > -0.05f || !LoadBeamModel()) {
 			if (a_b.mesh) {
 				a_b.mesh->SetAppCulled(true);
@@ -1830,7 +1872,12 @@ namespace
 			WriteIni(L"bLightBeams", g_set.beams ? L"1" : L"0");
 		}
 		TextDisabled("A dusty light beam from each sunlit window down to where its sunlight lands.");
-		if (SliderFloat("Light beam brightness", &g_set.beamGlow, 0.05f, 1.5f, "%.2f")) {
+		bool remakeBeams = false;
+		if (SliderFloat("Light beam steepness (degrees)", &g_set.beamSteep, 0.0f, 89.0f, "%.0f")) {
+			WriteIni(L"fBeamSteepness", F(g_set.beamSteep));
+			remakeBeams = true;
+		}
+		if (SliderFloat("Light beam brightness", &g_set.beamGlow, 0.05f, 2.0f, "%.2f") || remakeBeams) {
 			WriteIni(L"fBeamGlow", F(g_set.beamGlow));
 			for (auto& l : g_lit) {
 				RemoveBeam(l.beam);  // made again with the new brightness
