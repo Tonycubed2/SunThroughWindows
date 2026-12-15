@@ -29,6 +29,8 @@
 //   Own beam mesh meshes\SunThroughWindows\beam.nif (the vanilla one, which fades to black halfway down and has a cloud
 //   texture: now the same brightness all the way down, plain texture, warm color, no dust sheet); beams come down at
 //   least fBeamSteepness (60) degrees and go through upper floors to the lowest floor, like hand-placed window rays.
+//   Openings where the sunlight would head out of the room again (the slats on the roof slope away from the sun, by the
+//   front door: their rays met nothing and the beams stopped at the player's feet height) get a beam straight down.
 // 3 (Nexus): license files (LICENSE.txt, README.txt with the copyright and GPL notice) in the download; same DLL as 2.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
@@ -821,6 +823,15 @@ namespace
 			if (-travel.z < minDown && fl > 0.001f && travel.z < 0.0f) {
 				flat = flat / fl;
 				travel = flat * std::sqrt(1.0f - minDown * minDown) + RE::NiPoint3{ 0, 0, -minDown };
+			}
+		}
+		// an opening where the sunlight would head out of the room again (roof slats on the slope away from the sun:
+		// the light goes straight into the outer wall or out over it, so its ray meets nothing) gets a beam straight
+		// down into the room instead, like the hand-placed rays of other mods
+		{
+			RE::NiPoint3 inward{ g_roomCenter.x - a_top.x, g_roomCenter.y - a_top.y, 0 };
+			if (inward.x * travel.x + inward.y * travel.y < 0.0f) {
+				travel = RE::NiPoint3{ 0, 0, -1 };
 			}
 		}
 		if (!a_want || travel.z > -0.05f || !LoadBeamModel()) {
