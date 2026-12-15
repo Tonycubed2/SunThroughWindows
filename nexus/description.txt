@@ -68,6 +68,7 @@ coc SolitudeWinkingSkeever[/code]
 [list]
 [*][b]ENB:[/b] works. That is what it was made for.
 [*][b]ELFX:[/b] works. Its light shafts are turned with the sun, or replaced by this mod's light beams while the sun shines on them.
+[*][b]Lux:[/b] works, with limits. Its window meshes keep the vanilla window textures, so the windows are found and get the window pattern, and its haze beams are turned with the sun or replaced by this mod's light beams like ELFX's. But Lux adds many shadow-casting lights (chandeliers, fires, embers), and in its busier interiors they take the 4 shadow-light slots, so the sun shows less often there. Lux also has its own fixed window and sun lights, so some windows get both its light and this mod's. With Lux's "Optimized flat windows" option the windows use Lux's own panel textures: the sunlight comes in as a plain patch without the window pattern.
 [*][b]Lighting mods[/b] that add many shadow-casting lights leave less room for the sun (see the 4-light limit above).
 [*][b]Community Shaders:[/b] not needed. The light is the game's own, so it should show there too, but I play with ENB and have not tested it.
 [/list]
