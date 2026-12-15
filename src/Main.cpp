@@ -810,7 +810,7 @@ namespace
 	std::uint32_t g_beamLogs = 0;  // beam lines written to the log (capped)
 
 	void PlaceBeam(Beam& a_b, const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun, bool a_want, RE::NiNode* a_root,
-		RE::TESObjectCELL* a_cell, float a_fallbackZ, const std::string& a_what)
+		RE::TESObjectCELL* a_cell, [[maybe_unused]] float a_fallbackZ, const std::string& a_what)
 	{
 		// along the sunlight sideways, but at least fBeamSteepness degrees down, so it comes down into the room
 		RE::NiPoint3 travel = -a_toSun;
@@ -833,8 +833,8 @@ namespace
 			float       d = 0;
 			std::string how;
 			if (!ReachAlong(a_cell, a_top, travel, d, how)) {
-				d = (a_top.z - a_fallbackZ) / -travel.z;  // nothing found along the ray: down to the player's feet height
-				how += std::format(" - used your feet height: {:.0f}", d);
+				d = 0;  // the ray meets nothing at all: it starts outside the room's walls, so no beam (was: down to the feet height)
+				how += " - no beam";
 			}
 			if (g_beamLogs < 600) {
 				++g_beamLogs;
