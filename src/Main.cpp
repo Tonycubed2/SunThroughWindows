@@ -22,6 +22,10 @@
 //   Beams dimmed to fBeamGlow (F1 slider "Light beam brightness"; the vanilla mesh shows almost white); the room's own
 //   light shafts at a window with one of our beams are hidden while it shows (they made white blots; v4 test skipped
 //   our beam there instead, so most windows had none).
+//   Beams also replace the room's own light shafts (ELFX puts short haze pieces under the roof slats that end in mid
+//   air): on the sunny side each is hidden and a beam goes from its top along the sunlight to where it lands (ray: up
+//   facing surface or a wall; the timber right at the opening is passed through). Windows with a room shaft get no
+//   second beam.
 // 3 (Nexus): license files (LICENSE.txt, README.txt with the copyright and GPL notice) in the download; same DLL as 2.
 // 2 (Nexus): all work (lights, light shafts, room report) now runs on the game's main thread at the end of each frame
 //   (hook on the call at Main::Update+0xC26, after drawing), not in an SKSE task, which ran on one of the game's job threads
@@ -220,29 +224,37 @@ namespace
 		std::vector<std::string> pieces;  // "ref formID / shape name / texture" of each piece
 	};
 
+	// a light beam: a copy of g_set.beamModel from a window or roof opening along the sunlight to where it lands
+	struct Beam
+	{
+		RE::NiPointer<RE::NiAVObject> mesh;
+		RE::NiPoint3                  travel;       // the sun direction it was last aimed along
+		float                         length = 0;
+		float                         reach = 0;    // how far its sunlight goes (ray cast)
+		RE::NiPoint3                  reachTravel;  // the sun direction that reach was found for
+		bool                          haveReach = false;
+
+		bool Showing() const { return mesh && !mesh->GetAppCulled(); }
+	};
+
+	void RemoveBeam(Beam& a_b)
+	{
+		if (a_b.mesh && a_b.mesh->parent) {
+			a_b.mesh->parent->DetachChild2(a_b.mesh.get());
+		}
+		a_b.mesh.reset();
+		a_b.length = 0;
+		a_b.haveReach = false;
+	}
+
 	struct Lit
 	{
 		std::size_t                window = SIZE_MAX;
 		RE::NiPointer<RE::NiPointLight> light;
 		RE::NiPointer<RE::BSLight>      bsLight;
 		float                           fov = 0;
-		RE::NiPointer<RE::NiAVObject>   beam;        // its light beam mesh (a copy of g_set.beamModel), when it has one
-		RE::NiPoint3                    beamTravel;  // the sun direction the beam was last aimed along
-		float                           beamLength = 0;
-		float                           floorZ = 0;        // where its sunlight lands (ray cast), for the beam
-		RE::NiPoint3                    floorTravel;       // the sun direction that floor was found for
-		bool                            haveFloor = false;
+		Beam                            beam;  // its light beam
 	};
-
-	void RemoveBeam(Lit& a_l)
-	{
-		if (a_l.beam && a_l.beam->parent) {
-			a_l.beam->parent->DetachChild2(a_l.beam.get());
-		}
-		a_l.beam.reset();
-		a_l.beamLength = 0;
-		a_l.haveFloor = false;
-	}
 
 	RE::TESObjectCELL*  g_cell = nullptr;
 	std::vector<Window> g_windows;
@@ -333,7 +345,7 @@ namespace
 	{
 		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
 		for (auto& l : g_lit) {
-			RemoveBeam(l);
+			RemoveBeam(l.beam);
 			if (l.light) {
 				if (ssn) {
 					ssn->RemoveLight(l.light.get());
@@ -448,7 +460,8 @@ namespace
 		RE::NiPoint3                     top;       // world position of its top end (as placed)
 		bool                             turned = false;
 		RE::NiPoint3                     lastTravel;  // sun direction it was last turned to
-		bool                             hidden = false;  // hidden while one of our light beams shines at its window
+		bool                             hidden = false;  // hidden while a light beam of ours shows in its place
+		Beam                             beam;            // our long beam from its top, in its place
 	};
 	std::vector<Shaft> g_shafts;
 
@@ -579,12 +592,16 @@ namespace
 		return m;
 	}
 
-	void RestoreShafts()
+	// the room's shafts as they were placed (turned back); with a_all also their beams gone and shown again
+	void RestoreShafts(bool a_all = false)
 	{
 		for (auto& sh : g_shafts) {
-			if (sh.hidden && sh.root) {
-				sh.root->SetAppCulled(false);
-				sh.hidden = false;
+			if (a_all) {
+				RemoveBeam(sh.beam);
+				if (sh.hidden && sh.root) {
+					sh.root->SetAppCulled(false);
+					sh.hidden = false;
+				}
 			}
 			if (sh.turned && sh.root && sh.root->parent) {
 				sh.root->local = sh.original;
@@ -710,43 +727,24 @@ namespace
 		});
 	}
 
-	// a room light shaft (vanilla, ELFX) at a window with one of our beams is hidden while the beam shows: they are
-	// short haze puffs made for a fixed look, and two at one window show as a white blot
-	void HideShaftsUnderBeams(const std::vector<Lit>& a_lit)
-	{
-		for (auto& sh : g_shafts) {
-			if (!sh.root) {
-				continue;
-			}
-			bool under = false;
-			for (const auto& l : a_lit) {
-				if (l.beam && !l.beam->GetAppCulled() && l.window < g_windows.size() && sh.top.GetDistance(g_windows[l.window].center) < 250.0f) {
-					under = true;
-					break;
-				}
-			}
-			if (under != sh.hidden) {
-				sh.root->SetAppCulled(under);
-				sh.hidden = under;
-			}
-		}
-	}
-
-	// where the sunlight from a window lands: a Havok ray from the window along the sunlight, through the room's world.
-	// Only a surface that faces up counts (a floor, a table top); walls and the sides of rafters are passed through,
-	// so the beam goes all the way down even when the player stands or flies high above the floor.
+	// How far the sunlight goes from a window or roof opening: a Havok ray along the sunlight through the room's world.
+	// It ends on a surface facing up (floor, table top), or on a wall (a steep surface more than 150 units out). Hits
+	// close to the opening (its own frame, slats, the rafters right under it) and the undersides of beams are passed
+	// through, so a beam is not cut off by the timber around the opening it shines through.
 	// bhkWorld::PickObject (vfunc 0x33, 0x140e86560 in 1.6.1170) takes the world's read lock itself.
-	bool FloorAlong(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_from, const RE::NiPoint3& a_dir, float& a_z)
+	bool ReachAlong(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_from, const RE::NiPoint3& a_dir, float& a_dist)
 	{
 		auto* world = a_cell ? a_cell->GetbhkWorld() : nullptr;
 		if (!world) {
 			return false;
 		}
-		const float   hs = RE::bhkWorld::GetWorldScale();
-		RE::NiPoint3  from = a_from + a_dir * 30.0f;  // past the window's own frame
-		float         left = 3000.0f;
-		for (int tries = 0; tries < 8 && left > 0; ++tries) {
-			const RE::NiPoint3 to = from + a_dir * left;
+		const float  hs = RE::bhkWorld::GetWorldScale();
+		const float  start = 20.0f;
+		RE::NiPoint3 from = a_from + a_dir * start;
+		float        gone = start;
+		const float  maxLen = 3000.0f;
+		for (int tries = 0; tries < 10 && gone < maxLen; ++tries) {
+			const RE::NiPoint3 to = from + a_dir * (maxLen - gone);
 			RE::bhkPickData    pick{};
 			pick.rayInput.from = RE::hkVector4(from.x * hs, from.y * hs, from.z * hs, 0.0f);
 			pick.rayInput.to = RE::hkVector4(to.x * hs, to.y * hs, to.z * hs, 0.0f);
@@ -756,59 +754,105 @@ namespace
 			if (!pick.rayOutput.HasHit() || !(f >= 0.0f && f < 1.0f)) {
 				return false;
 			}
-			const RE::NiPoint3 hit = from + (to - from) * f;
+			const float        step = (maxLen - gone) * f;
+			const RE::NiPoint3 hit = from + a_dir * step;
+			const float        dist = gone + step;
 			alignas(16) float n[4];
 			_mm_store_ps(n, pick.rayOutput.normal.quad);
-			if (n[2] > 0.7f) {
-				a_z = hit.z;
+			if (n[2] > 0.7f || (dist > 150.0f && std::abs(n[2]) < 0.3f)) {
+				a_dist = dist;
 				return true;
 			}
-			const float used = left * f + 5.0f;
-			left -= used;
+			gone = dist + 5.0f;
 			from = hit + a_dir * 5.0f;
 		}
 		return false;
 	}
 
-	// the beam of a lit window: from the window along the sunlight down to where that light lands
-	void PlaceBeam(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, float a_floorZ)
+	// a beam from a_top along the sunlight to where it lands; hidden when it should not show
+	void PlaceBeam(Beam& a_b, const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun, bool a_want, RE::NiNode* a_root,
+		RE::TESObjectCELL* a_cell, float a_fallbackZ)
 	{
 		const RE::NiPoint3 travel = -a_toSun;
-		const bool         want = g_set.beams && a_strength > 0.15f && travel.z < -0.05f && a_w.center.z - a_floorZ > 60.0f;
-		if (!want || !LoadBeamModel()) {
-			if (a_lit.beam) {
-				a_lit.beam->SetAppCulled(true);
+		if (!a_want || travel.z > -0.05f || !LoadBeamModel()) {
+			if (a_b.mesh) {
+				a_b.mesh->SetAppCulled(true);
 			}
 			return;
 		}
-		const float len = std::clamp((a_w.center.z - a_floorZ) / -travel.z, 80.0f, 2500.0f);
-		if (!a_lit.beam) {
+		if (!a_b.haveReach || a_b.reachTravel.Dot(travel) < 0.99996f) {
+			float d = 0;
+			if (!ReachAlong(a_cell, a_top, travel, d)) {
+				d = (a_top.z - a_fallbackZ) / -travel.z;  // nothing found along the ray: down to the player's feet height
+			}
+			a_b.reach = d;
+			a_b.reachTravel = travel;
+			a_b.haveReach = true;
+		}
+		if (a_b.reach < 60.0f) {
+			if (a_b.mesh) {
+				a_b.mesh->SetAppCulled(true);
+			}
+			return;
+		}
+		const float len = std::clamp(a_b.reach, 80.0f, 2500.0f);
+		if (!a_b.mesh) {
 			auto* copy = netimmerse_cast<RE::NiAVObject*>(g_beamModel->Clone());
 			if (!copy) {
 				return;
 			}
-			a_lit.beam.reset(copy);
+			a_b.mesh.reset(copy);
 			copy->name = "SunThroughWindows beam";
 			DimBeam(copy);
 			a_root->AttachChild(copy, true);
 		}
-		a_lit.beam->SetAppCulled(false);
-		if (a_lit.beamLength > 0 && std::abs(a_lit.beamLength - len) < 5.0f && a_lit.beamTravel.Dot(travel) > 0.99996f) {
+		a_b.mesh->SetAppCulled(false);
+		if (a_b.length > 0 && std::abs(a_b.length - len) < 5.0f && a_b.travel.Dot(travel) > 0.99996f) {
 			return;  // the sun has hardly moved
 		}
-		// world: rotate the model's axis onto the sunlight, scale its length to reach the floor, its top at the window
-		const float   sc = len / g_beamLen;
-		const auto    R = Turn(g_beamAxis, travel);
+		// world: rotate the model's axis onto the sunlight, scale its length to reach the floor, its top at the opening
+		const float     sc = len / g_beamLen;
+		const auto      R = Turn(g_beamAxis, travel);
 		RE::NiTransform world;
 		world.rotate = R;
 		world.scale = sc;
-		world.translate = a_w.center - R * (g_beamTop * sc);
-		auto* parent = a_lit.beam->parent;
-		a_lit.beam->local = parent ? parent->world.Invert() * world : world;
+		world.translate = a_top - R * (g_beamTop * sc);
+		auto* parent = a_b.mesh->parent;
+		a_b.mesh->local = parent ? parent->world.Invert() * world : world;
 		RE::NiUpdateData u{};
-		a_lit.beam->Update(u);
-		a_lit.beamTravel = travel;
-		a_lit.beamLength = len;
+		a_b.mesh->Update(u);
+		a_b.travel = travel;
+		a_b.length = len;
+	}
+
+	// The room's own light shafts (vanilla, ELFX: under the roof slats and at windows) are short haze pieces that end
+	// in mid air. While the sun shines on their side of the building, each is hidden and one of our beams goes from its
+	// top along the sunlight all the way to where the light lands. Windows that have a room shaft get no second beam.
+	void ShaftBeams(bool a_sunUp, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, RE::TESObjectCELL* a_cell, float a_feetZ)
+	{
+		RE::NiPoint3 flatSun{ a_toSun.x, a_toSun.y, 0 };
+		flatSun.Unitize();
+		for (auto& sh : g_shafts) {
+			if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
+				continue;
+			}
+			bool want = a_sunUp && g_set.beams && g_haveCompass && a_strength > 0.15f;
+			if (want) {
+				RE::NiPoint3 out{ sh.top.x - g_roomCenter.x, sh.top.y - g_roomCenter.y, 0 };
+				want = out.Length() >= 1.0f && (out / out.Length()).Dot(flatSun) >= 0.15f;  // on the sunny side
+			}
+			PlaceBeam(sh.beam, sh.top, a_toSun, want, a_root, a_cell, a_feetZ);
+			const bool hide = sh.beam.Showing();
+			if (hide != sh.hidden) {
+				sh.root->SetAppCulled(hide);
+				sh.hidden = hide;
+			}
+		}
+	}
+
+	bool ShaftAt(const RE::NiPoint3& a_p)
+	{
+		return std::any_of(g_shafts.begin(), g_shafts.end(), [&](const Shaft& sh) { return sh.top.GetDistance(a_p) < 250.0f; });
 	}
 
 	void RemoveCasters()
@@ -922,7 +966,7 @@ namespace
 		g_maskPieces.clear();
 		g_alphaTemplate.reset();
 		g_windows.clear();
-		RestoreShafts();
+		RestoreShafts(true);
 		g_shafts.clear();
 		// the cell's object list is held only while the list is copied
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
@@ -1138,7 +1182,7 @@ namespace
 			if (!g_lit.empty()) {
 				RemoveLights();
 			}
-			RestoreShafts();
+			RestoreShafts(true);
 			if (!g_casters.empty()) {
 				RemoveCasters();
 			}
@@ -1150,7 +1194,7 @@ namespace
 		if (!cell || !cell->IsInteriorCell() || !cell->IsAttached()) {
 			if (g_cell) {
 				RemoveLights();
-				RestoreShafts();
+				RestoreShafts(true);
 				RemoveCasters();
 				g_maskPieces.clear();
 				g_shafts.clear();
@@ -1167,7 +1211,7 @@ namespace
 		}
 		if (cell != g_cell) {
 			RemoveLights();
-			RestoreShafts();
+			RestoreShafts(true);
 			RemoveCasters();
 			g_maskPieces.clear();
 			g_shafts.clear();
@@ -1228,7 +1272,7 @@ namespace
 		for (auto it = g_lit.begin(); it != g_lit.end();) {
 			const bool keep = std::any_of(pick.begin(), pick.end(), [&](const auto& p) { return p.second == it->window; });
 			if (!keep) {
-				RemoveBeam(*it);
+				RemoveBeam(it->beam);
 				if (it->light) {
 					if (ssn) ssn->RemoveLight(it->light.get());
 					if (auto* parent = it->light->parent) parent->DetachChild2(it->light.get());
@@ -1245,30 +1289,18 @@ namespace
 				it = std::prev(g_lit.end());
 			}
 			Place(*it, g_windows[i], toSun, strength, root);
-			{
-				const RE::NiPoint3 travel = -toSun;
-				if (!it->haveFloor || it->floorTravel.Dot(travel) < 0.99996f) {
-					float z = 0;
-					if (FloorAlong(cell, g_windows[i].center, travel, z)) {
-						it->floorZ = z;
-					} else {
-						it->floorZ = player->GetPosition().z;  // no floor found along the ray: the player's feet height
-					}
-					it->floorTravel = travel;
-					it->haveFloor = true;
-				}
-			}
-			PlaceBeam(*it, g_windows[i], toSun, strength, root, it->floorZ);
+			PlaceBeam(it->beam, g_windows[i].center, toSun, g_set.beams && strength > 0.15f && !ShaftAt(g_windows[i].center), root, cell,
+				player->GetPosition().z);
 		}
-		HideShaftsUnderBeams(g_lit);
+		ShaftBeams(sunUp, toSun, strength, root, cell, player->GetPosition().z);
 		const char* name = cell->GetFullName();
 		std::string st = std::format("{} - {} windows found, {} lit, {} light shafts", name && *name ? name : "this interior", g_windows.size(),
 			g_lit.size(), g_shafts.size());
 		for (const auto& l : g_lit) {
 			if (l.window < g_windows.size()) {
 				const auto& w = g_windows[l.window];
-				st += std::format("\n  lit window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you, its sunlight lands at height {:.0f}",
-					w.center.x, w.center.y, w.center.z, w.center.GetDistance(player->GetPosition()), l.floorZ);
+				st += std::format("\n  lit window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you, its sunlight goes {:.0f} units",
+					w.center.x, w.center.y, w.center.z, w.center.GetDistance(player->GetPosition()), l.beam.reach);
 			}
 		}
 		if (strength <= 0.01f) {
@@ -1771,7 +1803,10 @@ namespace
 		if (SliderFloat("Light beam brightness", &g_set.beamGlow, 0.05f, 1.5f, "%.2f")) {
 			WriteIni(L"fBeamGlow", F(g_set.beamGlow));
 			for (auto& l : g_lit) {
-				RemoveBeam(l);  // made again with the new brightness
+				RemoveBeam(l.beam);  // made again with the new brightness
+			}
+			for (auto& sh : g_shafts) {
+				RemoveBeam(sh.beam);
 			}
 		}
 		if (Checkbox("Window pattern in the sunlight", &g_set.patternShadows)) {
