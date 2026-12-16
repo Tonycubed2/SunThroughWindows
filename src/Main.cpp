@@ -14,7 +14,10 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 4
+// SunThroughWindows 5
+// 5 (Nexus): sunlight first in the shadow-light slots. The game draws only the first 4 lights of its shadow-light list
+//   (checked in SkyrimSE.exe 1.6.1170), and new lights go at the end, so with ELFX Shadows the room's lights took all 4.
+//   Our sun lights now go to the front each frame and the other shadow lights follow nearest first (SunFirst).
 // 4 (Nexus): window pattern shadows - an invisible copy of each window piece just outside it, alpha-tested with a mask made
 //   from the window texture (frame and lead lines solid, glass see-through), casts the window's pattern into its sunlight.
 //   Light beams (dusty shafts) from sunlit windows down to where the sunlight lands, found with a Havok ray along the
@@ -145,6 +148,7 @@ namespace
 		bool        wallsBlock = false;
 		bool        turnShafts = true;
 		bool        patternShadows = true;  // the window's frame and lead lines show in its sunlight
+		bool        sunFirst = true;        // our sun lights get the game's shadow-light slots before other lights (version 5)
 		bool        beams = true;           // a dusty light beam from each sunlit window down to its sunlight
 		std::string beamModel = "SunThroughWindows\\beam.nif";
 		float       beamGlow = 0.6f;        // how bright the light beams are (1 = as bright as the mesh is made)
@@ -212,6 +216,7 @@ namespace
 		g_set.turnShafts = GetPrivateProfileIntW(L"General", L"bTurnLightShafts", 1, kIniPath) != 0;
 		g_set.patternShadows = GetPrivateProfileIntW(L"General", L"bWindowPatternShadows", 1, kIniPath) != 0;
 		g_set.beams = GetPrivateProfileIntW(L"General", L"bLightBeams", 1, kIniPath) != 0;
+		g_set.sunFirst = GetPrivateProfileIntW(L"General", L"bSunFirst", 1, kIniPath) != 0;
 		g_set.beamModel = s(L"sBeamModel", g_set.beamModel);
 		g_set.beamGlow = std::clamp(f(L"fBeamGlow", g_set.beamGlow), 0.05f, 2.0f);
 		g_set.beamSteep = std::clamp(f(L"fBeamSteepness", g_set.beamSteep), 0.0f, 89.0f);
@@ -1423,11 +1428,70 @@ namespace
 
 	// Runs on the game's main thread at the end of every frame, after the frame is drawn (Main::Update+0xC26, AE ID 36564).
 	// Lights and the scene graph are only changed here, never while the game's job threads are drawing.
+	// ---- sunlight first in the shadow-light slots (version 5) -------------------------------------------------
+	// How the game picks its shadow-casting lights (SkyrimSE.exe 1.6.1170, checked in the disassembly): every frame
+	// the renderer (ids 107137 and 52729) walks ShadowSceneNode::activeShadowLights (+0x148) IN ORDER and gives a
+	// shadow map (mask channel 0-3, BSShadowLight +0x520) to the first 4 lights that pass the visibility test; every
+	// later light gets none (+0x520 stays 255) and is not drawn. New lights are added at the end of that list, so
+	// with ELFX Shadows (which turns most room lights into shadow lights) the room's own lights fill the 4 slots and
+	// the sun never gets one. Here our sun lights are moved to the front, and the other shadow lights follow nearest
+	// to the camera first: when there are more than 4, the ones that miss out are the farthest away.
+	void SunFirst()
+	{
+		if (!g_set.enabled || !g_set.sunFirst || g_lit.empty()) {
+			return;
+		}
+		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		if (!ssn) {
+			return;
+		}
+		auto& arr = ssn->GetRuntimeData().activeShadowLights;
+		if (arr.size() < 2) {
+			return;
+		}
+		std::vector<RE::NiPointer<RE::BSShadowLight>> mine, others;
+		mine.reserve(arr.size());
+		others.reserve(arr.size());
+		for (auto& l : arr) {
+			const bool isMine = l && std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& a) { return a.bsLight.get() == l.get(); });
+			(isMine ? mine : others).push_back(l);
+		}
+		if (mine.empty()) {
+			return;
+		}
+		RE::NiPoint3 cam{};
+		if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->cameraRoot) {
+			cam = pc->cameraRoot->world.translate;
+		}
+		auto dist = [&](const RE::NiPointer<RE::BSShadowLight>& a) {
+			return (a && a->light) ? a->light->world.translate.GetSquaredDistance(cam) : FLT_MAX;
+		};
+		std::stable_sort(others.begin(), others.end(), [&](const auto& a, const auto& b) { return dist(a) < dist(b); });
+		bool changed = false;
+		std::size_t i = 0;
+		for (auto* list : { &mine, &others }) {
+			for (auto& l : *list) {
+				if (arr[static_cast<std::uint32_t>(i)].get() != l.get()) {
+					arr[static_cast<std::uint32_t>(i)] = l;
+					changed = true;
+				}
+				++i;
+			}
+		}
+		static std::size_t lastOthers = SIZE_MAX;
+		if (changed && g_set.logWindows && others.size() != lastOthers) {
+			lastOthers = others.size();
+			logger::info("shadow lights: {} of ours put first, {} others after them (nearest first); the game draws 4",
+				mine.size(), others.size());
+		}
+	}
+
 	struct MainUpdateHook
 	{
 		static void thunk()
 		{
 			func();
+			SunFirst();
 			static bool logged = false;
 			if (!logged) {
 				logged = true;
@@ -1897,6 +1961,11 @@ namespace
 				RemoveBeam(sh.beam);
 			}
 		}
+		if (Checkbox("Sunlight gets a shadow slot first", &g_set.sunFirst)) {
+			WriteIni(L"bSunFirst", g_set.sunFirst ? L"1" : L"0");
+		}
+		TextDisabled("The game draws only 4 shadow-casting lights. With this on, the sun takes its slots first and the");
+		TextDisabled("lights farthest from you miss out. Matters with ELFX Shadows and other mods that add shadow lights.");
 		if (Checkbox("Window pattern in the sunlight", &g_set.patternShadows)) {
 			WriteIni(L"bWindowPatternShadows", g_set.patternShadows ? L"1" : L"0");
 		}
