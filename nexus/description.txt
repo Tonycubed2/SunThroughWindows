@@ -42,7 +42,7 @@ It holds everything needed to fix that room: your settings, the time, sun and we
 
 [size=4][b]Known limits[/b][/size]
 [list]
-[*][b]4 shadow lights.[/b] Skyrim draws at most 4 shadow-casting lights at once. In busy inns where ELFX lights, torches and fireplaces already use them, the sun may not show from some spots in the room.
+[*][b]4 shadow lights.[/b] Skyrim draws at most 4 shadow-casting lights at once. Since version 5 the sun takes its slots first, so in rooms with many shadow lights (ELFX Shadows, Lux, busy inns) the lights farthest from you turn off while the sun shines in. F1: "Sunlight gets a shadow slot first".
 [*][b]No holes behind windows.[/b] Skyrim interiors have solid walls behind their windows, so the beam is shaped to the window instead of being cut by the walls. The window pattern comes from a mask made from each window's texture: windows of other mods with their own textures get a plain patch of sunlight until a mask is made for them.
 [*][b]Light beams stop at walls.[/b] A ray that heads into a wall ends there, so roof openings right above upstairs rooms give short rays.
 [*][b]Windows are found by texture name[/b] ("window"). Windows whose textures have other names are not found yet. Send a room report and I'll add them.
@@ -68,7 +68,8 @@ coc SolitudeWinkingSkeever[/code]
 [list]
 [*][b]ENB:[/b] works. That is what it was made for.
 [*][b]ELFX:[/b] works. Its light shafts are turned with the sun, or replaced by this mod's light beams while the sun shines on them.
-[*][b]Lux:[/b] works, with limits. Its window meshes keep the vanilla window textures, so the windows are found and get the window pattern, and its haze beams are turned with the sun or replaced by this mod's light beams like ELFX's. But Lux adds many shadow-casting lights (chandeliers, fires, embers), and in its busier interiors they take the 4 shadow-light slots, so the sun shows less often there. Lux also has its own fixed window and sun lights, so some windows get both its light and this mod's. With Lux's "Optimized flat windows" option the windows use Lux's own panel textures: the sunlight comes in as a plain patch without the window pattern.
+[*][b]ELFX Shadows:[/b] works since version 5. It turns most of the lights in a room into shadow-casting lights, which used to take all 4 shadow slots before the sun. The sun now gets its slots first; the lights farthest from you miss out. Its own fixed window sunlights stay, so some windows get both its light and this mod's.
+[*][b]Lux:[/b] works, with limits. Its window meshes keep the vanilla window textures, so the windows are found and get the window pattern, and its haze beams are turned with the sun or replaced by this mod's light beams like ELFX's. But Lux adds many shadow-casting lights (chandeliers, fires, embers), and in its busier interiors the sun takes its shadow slots first (version 5), so lights farther from you turn off while it shines. Lux also has its own fixed window and sun lights, so some windows get both its light and this mod's. With Lux's "Optimized flat windows" option the windows use Lux's own panel textures: the sunlight comes in as a plain patch without the window pattern.
 [*][b]Lighting mods[/b] that add many shadow-casting lights leave less room for the sun (see the 4-light limit above).
 [*][b]Community Shaders:[/b] not needed. The light is the game's own, so it should show there too, but I play with ENB and have not tested it.
 [/list]
