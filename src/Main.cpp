@@ -14,7 +14,12 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 5
+// SunThroughWindows 6
+// 6 (Nexus): light beams end flat on the floor. The beam mesh (from the vanilla one) was a blade: soft sides that met in a
+//   point at the bottom, so every beam ended in a V shape and only its tip reached the floor. beam.nif is now a straight
+//   strip (a little wider at the bottom) with flat ends, the glow disc near its top is gone, its axis is measured as the
+//   long side of its box (not between its two farthest points), and it is made 15% longer than the distance to the floor
+//   so the whole end goes into the floor.
 // 5 (Nexus): sunlight first in the shadow-light slots. The game draws only the first 4 lights of its shadow-light list
 //   (checked in SkyrimSE.exe 1.6.1170), and new lights go at the end, so with ELFX Shadows the room's lights took all 4.
 //   Our sun lights now go to the front each frame and the other shadow lights follow nearest first (SunFirst).
@@ -116,7 +121,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 4, 0, 0, 0 },
+	.Version = REL::Version{ 6, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -153,6 +158,7 @@ namespace
 		std::string beamModel = "SunThroughWindows\\beam.nif";
 		float       beamGlow = 0.6f;        // how bright the light beams are (1 = as bright as the mesh is made)
 		float       beamSteep = 60.0f;      // the beams come down at least this steeply (degrees below level)
+		float       beamSink = 1.15f;       // (6) beam length = distance to the floor times this, so its end goes into the floor
 		std::vector<std::string> shaftWords{ "fxambbeam", "lightbeam", "fxlightrays", "lightray" };
 	} g_set;
 
@@ -685,25 +691,21 @@ namespace
 		for (auto& p : pts) {
 			p = inv * p;  // into the model's own space
 		}
-		RE::NiPoint3 c;
+		// (6) the beam is a straight strip with flat ends now: its long axis is the longest side of its box (the two
+		// farthest points were opposite corners, which tilted the axis), its top the middle of the upper end
+		RE::NiPoint3 lo = pts[0], hi = pts[0];
 		for (const auto& p : pts) {
-			c += p;
+			lo.x = std::min(lo.x, p.x), lo.y = std::min(lo.y, p.y), lo.z = std::min(lo.z, p.z);
+			hi.x = std::max(hi.x, p.x), hi.y = std::max(hi.y, p.y), hi.z = std::max(hi.z, p.z);
 		}
-		c = c / static_cast<float>(pts.size());
-		auto farthest = [&](const RE::NiPoint3& from) {
-			std::size_t best = 0;
-			float       d = -1;
-			for (std::size_t i = 0; i < pts.size(); ++i) {
-				if (const float e = pts[i].GetDistance(from); e > d) {
-					d = e;
-					best = i;
-				}
-			}
-			return pts[best];
-		};
-		RE::NiPoint3 a = farthest(c), b = farthest(a);
-		if (a.z < b.z) {
-			std::swap(a, b);
+		const RE::NiPoint3 size = hi - lo, mid = (hi + lo) * 0.5f;
+		RE::NiPoint3       a = mid, b = mid;
+		if (size.z >= size.x && size.z >= size.y) {
+			a.z = hi.z, b.z = lo.z;
+		} else if (size.y >= size.x) {
+			a.y = hi.y, b.y = lo.y;
+		} else {
+			a.x = hi.x, b.x = lo.x;
 		}
 		g_beamLen = (b - a).Length();
 		if (g_beamLen < 10.0f) {
@@ -867,7 +869,9 @@ namespace
 			}
 			return;
 		}
-		const float len = std::clamp(a_b.reach, 80.0f, 2500.0f);
+		// (6) the beam's flat end goes a little past the floor, so the whole end meets it (the floor hides the rest);
+		// the vanilla mesh ended in a point that touched the floor only at its tip
+		const float len = std::clamp(a_b.reach * g_set.beamSink, 80.0f, 2800.0f);
 		if (!a_b.mesh) {
 			auto* copy = netimmerse_cast<RE::NiAVObject*>(g_beamModel->Clone());
 			if (!copy) {

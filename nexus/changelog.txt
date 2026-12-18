@@ -1,3 +1,7 @@
+Version 6:
+- Light beams now end flat on the floor. The beam mesh was shaped like a blade: its soft sides met in a point at the bottom, so every beam ended in a V shape and only that tip touched the floor (the wide part stopped well above it). The beam is now a straight strip, a little wider at the bottom, with flat ends, and it is made a bit longer than the distance to the floor so its whole end goes into the floor.
+- The small glow disc near the top of each beam is gone.
+
 Version 5:
 - The sun now gets the game's shadow-light slots first. Skyrim draws only the first 4 shadow-casting lights of its list and adds new lights at the end, so in rooms with many shadow lights (ELFX Shadows, Lux, busy inns) the room's own lights took all 4 and the sunlight did not show. The sun lights are now moved to the front every frame, and the other shadow lights follow nearest to you first: when there are more than 4, the farthest ones miss out (the game's own limit, with a better choice of which).
 - F1: "Sunlight gets a shadow slot first" (on by default). INI: bSunFirst=1.
