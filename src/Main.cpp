@@ -744,10 +744,11 @@ namespace
 			if (!src) {
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
-			g_beamBaseGlow.try_emplace(std::string(nm), src->baseColorScale);
+			// (7) always from the model's first-seen glow: a remade beam can never start from an already dimmed value
+			const float baseGlow = g_beamBaseGlow.try_emplace(std::string(nm), src->baseColorScale).first->second;
 			if (auto* mat = static_cast<RE::BSEffectShaderMaterial*>(src->Create())) {
 				mat->CopyMembers(src);
-				mat->baseColorScale = src->baseColorScale * g_set.beamGlow;
+				mat->baseColorScale = baseGlow * g_set.beamGlow;
 				mat->baseColor.red = 1.0f;
 				mat->baseColor.green = 0.9f;
 				mat->baseColor.blue = 0.72f;
