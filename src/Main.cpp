@@ -14,7 +14,12 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 6
+// SunThroughWindows 7
+// 7 (Nexus): moving "Light beam brightness" or "Light beam steepness" in the F1 menu made the beams vanish. Each change
+//   took every beam out of the room from the menu's drawing thread, and they were only made again by the next update
+//   after the menu closed, so the beams were gone while you adjusted them. Now brightness is changed in place on the
+//   beams already showing (you see it as you drag), and steepness just re-aims them at the next update; nothing is
+//   taken out of the room.
 // 6 (Nexus): light beams end flat on the floor. The beam mesh (from the vanilla one) was a blade: soft sides that met in a
 //   point at the bottom, so every beam ended in a V shape and only its tip reached the floor. beam.nif is now a straight
 //   strip (a little wider at the bottom) with flat ends, the glow disc near its top is gone, its axis is measured as the
@@ -121,7 +126,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 6, 0, 0, 0 },
+	.Version = REL::Version{ 7, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -723,6 +728,9 @@ namespace
 	// The beam copy: its dust specks (a camera-facing sheet of DustTiny, which shows as a blot when the beam is scaled
 	// up) are hidden, and the beam itself gets its own material (copies share the model's): warm sunlight color, no
 	// greyscale-to-palette tint (the vanilla palette is a cold fog blue), glow set by fBeamGlow.
+	// (7) the beam model's own glow per piece, so a beam's glow can be set again later without remaking it
+	std::map<std::string, float> g_beamBaseGlow;
+
 	void DimBeam(RE::NiAVObject* a_beam)
 	{
 		RE::BSVisit::TraverseScenegraphGeometries(a_beam, [&](RE::BSGeometry* g) {
@@ -736,6 +744,7 @@ namespace
 			if (!src) {
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
+			g_beamBaseGlow.try_emplace(std::string(nm), src->baseColorScale);
 			if (auto* mat = static_cast<RE::BSEffectShaderMaterial*>(src->Create())) {
 				mat->CopyMembers(src);
 				mat->baseColorScale = src->baseColorScale * g_set.beamGlow;
@@ -747,6 +756,25 @@ namespace
 				RE::free(mat);
 			}
 			prop->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kGrayscaleToPaletteColor, false);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+	}
+
+	// (7) new glow on a beam that is already in the room: only its own material's glow value changes, nothing is
+	// added to or taken out of the scene, so this is safe from the F1 menu and shows at once
+	void SetBeamGlow(RE::NiAVObject* a_beam)
+	{
+		if (!a_beam) {
+			return;
+		}
+		RE::BSVisit::TraverseScenegraphGeometries(a_beam, [&](RE::BSGeometry* g) {
+			const std::string nm = g->name.c_str() ? g->name.c_str() : "";
+			auto it = g_beamBaseGlow.find(nm);
+			auto* prop = netimmerse_cast<RE::BSEffectShaderProperty*>(g->GetGeometryRuntimeData().shaderProperty.get());
+			auto* mat = prop ? static_cast<RE::BSEffectShaderMaterial*>(prop->material) : nullptr;
+			if (it != g_beamBaseGlow.end() && mat) {
+				mat->baseColorScale = it->second * g_set.beamGlow;
+			}
 			return RE::BSVisit::BSVisitControl::kContinue;
 		});
 	}
@@ -1239,6 +1267,7 @@ namespace
 
 	std::atomic<bool>                     g_gameReady{ false };
 	std::atomic<bool>                     g_rebuild{ false };
+	std::atomic<bool>                     g_glowChanged{ false };  // (7) F1 brightness slider moved
 	std::chrono::steady_clock::time_point g_readyAt;
 
 	bool Busy()
@@ -1505,6 +1534,15 @@ namespace
 			const auto  now = std::chrono::steady_clock::now();
 			if (g_reportQueued.exchange(false)) {
 				GuardedReport();
+			}
+			if (g_glowChanged.exchange(false)) {
+				// (7) main thread, every frame (the menu is open, so it shows while dragging)
+				for (auto& l : g_lit) {
+					SetBeamGlow(l.beam.mesh.get());
+				}
+				for (auto& sh : g_shafts) {
+					SetBeamGlow(sh.beam.mesh.get());
+				}
 			}
 			if (now >= next) {
 				next = now + 500ms;
@@ -1951,19 +1989,13 @@ namespace
 			WriteIni(L"bLightBeams", g_set.beams ? L"1" : L"0");
 		}
 		TextDisabled("A dusty light beam from each sunlit window down to where its sunlight lands.");
-		bool remakeBeams = false;
 		if (SliderFloat("Light beam steepness (degrees)", &g_set.beamSteep, 0.0f, 89.0f, "%.0f")) {
 			WriteIni(L"fBeamSteepness", F(g_set.beamSteep));
-			remakeBeams = true;
+			// (7) the next update aims the beams at the new angle (it notices the changed direction itself)
 		}
-		if (SliderFloat("Light beam brightness", &g_set.beamGlow, 0.05f, 2.0f, "%.2f") || remakeBeams) {
+		if (SliderFloat("Light beam brightness", &g_set.beamGlow, 0.05f, 2.0f, "%.2f")) {
 			WriteIni(L"fBeamGlow", F(g_set.beamGlow));
-			for (auto& l : g_lit) {
-				RemoveBeam(l.beam);  // made again with the new brightness
-			}
-			for (auto& sh : g_shafts) {
-				RemoveBeam(sh.beam);
-			}
+			g_glowChanged = true;  // (7) set in place on the beams showing now, at the end of this frame (they used to vanish)
 		}
 		if (Checkbox("Sunlight gets a shadow slot first", &g_set.sunFirst)) {
 			WriteIni(L"bSunFirst", g_set.sunFirst ? L"1" : L"0");
@@ -2041,7 +2073,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 4 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows 7 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	if (!InstallMainUpdateHook()) {
 		return true;
