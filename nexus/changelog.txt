@@ -1,3 +1,8 @@
+Version 9:
+- Fix: light beams in rooms like Hjerim (Windhelm, with ELFX) came out of the middle of the room or from walls with no window. ELFX puts 3 to 6 dust shafts at each window, with their tops about 160 units inside the room, and the beams started from those tops. Each shaft now belongs to its nearest window, and its beam starts on that window's wall.
+- Fix: windows facing away from the sun also showed sunbeams. Only windows that face the sun get a beam now; while the sun is up, the shafts of windows on the shady side are hidden.
+- The room report lists each shaft's window, where its beam starts and how much that window faces the sun.
+
 Version 8:
 - Fix: rooms with no windows got sunbeams coming out of the walls (for example the catacombs under the Hall of the Dead in Windhelm). Those were the room's own dust shafts (ELFX puts them by the candle niches), and the mod turned them to point along the sunlight as if they came through a window. Light shafts with no window near them are now left exactly as their mod placed them.
 - The room report now shows the right version number.

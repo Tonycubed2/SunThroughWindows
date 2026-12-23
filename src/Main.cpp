@@ -14,7 +14,13 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 8
+// SunThroughWindows 9
+// 15 (v9): room shafts belong to their window. Seen in Hjerim (ELFX): each window has 3 to 6 haze shafts whose top
+//     ends sit about 160 units into the room, so the beams that replaced them began in mid air, away from any window,
+//     and shafts by windows facing away from the sun were turned to the sun and still shown. Each shaft now takes its
+//     nearest window: our beam starts on that window's wall (the shaft's top moved out to the window's plane), only
+//     when that window faces the sun; while the sun is up, the shafts of windows facing away from it are hidden (no
+//     sunlight comes through them). The room report lists each shaft's window, start and sun-facing.
 // 8 (Nexus): sunbeams out of a stone wall in the Windhelm Hall of the Dead catacombs (room report 2026-12-22: no window
 //   found in the room, 7 ELFX dust shafts FXAmbBeamDust03/04 by the candle niches, all "turned 1" to the sun). Light shafts
 //   that no window is near are the room's own haze, not daylight: they are now left as their plugin placed them (no
@@ -130,7 +136,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 8, 0, 0, 0 },
+	.Version = REL::Version{ 9, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -488,9 +494,19 @@ namespace
 		bool                             turned = false;
 		RE::NiPoint3                     lastTravel;  // sun direction it was last turned to
 		bool                             hidden = false;  // hidden while a light beam of ours shows in its place
+		int                              window = -1;     // (9) its nearest window in g_windows (-1: none near)
+		RE::NiPoint3                     start;           // (9) its top moved out to that window's wall: where our beam starts
 		Beam                             beam;            // our long beam from its top, in its place
 	};
 	std::vector<Shaft> g_shafts;
+
+	// (9) a window's outward direction: from the room's centre to the window, flat (as the window picking uses)
+	RE::NiPoint3 Outward(const Window& a_w)
+	{
+		RE::NiPoint3 out{ a_w.center.x - g_roomCenter.x, a_w.center.y - g_roomCenter.y, 0 };
+		const float  l = out.Length();
+		return l < 1.0f ? RE::NiPoint3{} : out / l;
+	}
 
 	// world positions of a shape's vertices (empty when the game keeps no copy of them)
 	void Vertices(RE::BSGeometry* a_geo, std::vector<RE::NiPoint3>& a_out)
@@ -960,13 +976,13 @@ namespace
 			if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
 				continue;
 			}
-			bool want = a_sunUp && g_set.beams && g_haveCompass && a_strength > 0.15f;
-			if (want) {
-				RE::NiPoint3 out{ sh.top.x - g_roomCenter.x, sh.top.y - g_roomCenter.y, 0 };
-				want = out.Length() >= 1.0f && (out / out.Length()).Dot(flatSun) >= 0.15f;  // on the sunny side
-			}
-			PlaceBeam(sh.beam, sh.top, a_toSun, want, a_root, a_cell, a_feetZ, std::format("room shaft {:08X}", sh.ref ? sh.ref->GetFormID() : 0));
-			const bool hide = sh.beam.Showing();
+			const bool sunny = a_sunUp && g_haveCompass && a_strength > 0.15f;
+			// (9) its own window decides: the sun comes through it only when the window faces the sun
+			const float facing = sh.window >= 0 ? Outward(g_windows[sh.window]).Dot(flatSun) : -1.0f;
+			const bool  want = sunny && g_set.beams && facing >= 0.15f;
+			const bool  shady = sunny && sh.window >= 0 && facing < 0.15f;
+			PlaceBeam(sh.beam, sh.start, a_toSun, want, a_root, a_cell, a_feetZ, std::format("room shaft {:08X}", sh.ref ? sh.ref->GetFormID() : 0));
+			const bool hide = sh.beam.Showing() || shady;
 			shown += hide ? 1 : 0;
 			if (hide != sh.hidden) {
 				sh.root->SetAppCulled(hide);
@@ -977,7 +993,7 @@ namespace
 
 	bool ShaftAt(const RE::NiPoint3& a_p)
 	{
-		return std::any_of(g_shafts.begin(), g_shafts.end(), [&](const Shaft& sh) { return sh.top.GetDistance(a_p) < 250.0f; });
+		return std::any_of(g_shafts.begin(), g_shafts.end(), [&](const Shaft& sh) { return sh.start.GetDistance(a_p) < 250.0f; });
 	}
 
 	void RemoveCasters()
@@ -1176,6 +1192,28 @@ namespace
 			});
 			if (left) {
 				logger::info("  light shafts: {} by a window, {} with no window near (not daylight, left as placed)", kept, left);
+			}
+		}
+		// (9) each shaft's own window (the nearest) and where our beam starts: its top moved out along the window's
+		// outward direction to the window's wall
+		for (auto& sh : g_shafts) {
+			float best = 1e30f;
+			for (std::size_t i = 0; i < g_windows.size(); ++i) {
+				if (const float d = g_windows[i].center.GetDistance(sh.top); d < best) {
+					best = d;
+					sh.window = static_cast<int>(i);
+				}
+			}
+			sh.start = sh.top;
+			if (sh.window >= 0) {
+				const auto& w = g_windows[sh.window];
+				const auto  out = Outward(w);
+				const float push = (w.center - sh.top).Dot(out);
+				if (push > 0.0f) {
+					sh.start = sh.top + out * push;
+				}
+				logger::info("  light shaft {:08X}: window {} ({:.0f} away), beam starts at ({:.0f}, {:.0f}, {:.0f}), {:.0f} out from its top",
+					sh.ref ? sh.ref->GetFormID() : 0, sh.window, best, sh.start.x, sh.start.y, sh.start.z, push > 0.0f ? push : 0.0f);
 			}
 		}
 		logger::info("{:08X} '{}': {} windows, {} light shafts ({} objects with 3D, {} errors); {} building pieces made two-sided",
@@ -1728,7 +1766,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 8 room report\n";
+		o << "SunThroughWindows 9 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -1924,7 +1962,21 @@ namespace
 		o << "\n== LIGHT SHAFTS ==\n";
 		for (const auto& sh : g_shafts) {
 			o << FormText(sh.ref.get()) << " model " << ModelOf(sh.ref->GetBaseObject()) << " top " << P3(sh.top) << " axis " << P3(sh.axis)
-			  << " turned " << sh.turned << "\n";
+			  << " turned " << sh.turned << " hidden " << sh.hidden;
+			if (sh.window >= 0 && sh.window < static_cast<int>(g_windows.size())) {
+				RE::NiPoint3 toSun;
+				float        str = 0;
+				std::string  f = "sun down";
+				if (SunNow(toSun, str)) {
+					RE::NiPoint3 flat{ toSun.x, toSun.y, 0 };
+					flat.Unitize();
+					f = std::format("sun-facing {:.2f}", Outward(g_windows[sh.window]).Dot(flat));
+				}
+				o << " window " << sh.window << " beam start " << P3(sh.start) << " " << f;
+			} else {
+				o << " no window";
+			}
+			o << "\n";
 		}
 
 		o << "\n== PLACED LIGHTS (LIGH) ==\n";
