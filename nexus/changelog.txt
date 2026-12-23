@@ -1,3 +1,9 @@
+Version 10:
+- Fix: sunlight and light beams came through the windows in rain and snow too. The brightness went by the time of day only. It now also goes by the weather outside, using the weather's own type (clear, cloudy, rainy, snow), including weather mods' own settings: no sunlight and no beams in rain or snow, dimmer sunlight on cloudy days, and a smooth change while the weather changes.
+- F1 menu: new Weather sliders (Cloudy, Rain, Snow) for how much sunlight comes in for each weather. INI: fCloudySun=0.35, fRainSun=0, fSnowSun=0.
+- The room report shows the weather's type and how much sun it lets through.
+- Not added: lightning flashes through the windows.
+
 Version 9:
 - Fix: light beams in rooms like Hjerim (Windhelm, with ELFX) came out of the middle of the room or from walls with no window. ELFX puts 3 to 6 dust shafts at each window, with their tops about 160 units inside the room, and the beams started from those tops. Each shaft now belongs to its nearest window, and its beam starts on that window's wall.
 - Fix: windows facing away from the sun also showed sunbeams. Only windows that face the sun get a beam now; while the sun is up, the shafts of windows on the shady side are hidden.

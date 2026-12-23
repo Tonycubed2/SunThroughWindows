@@ -14,7 +14,12 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 9
+// SunThroughWindows 10
+// 10 (Nexus, phileaschen): the sunlight and beams came in rain and snow too: the brightness went by the hour only.
+//     Now it also goes by the weather outside (the sky keeps the outside weather while you are indoors; room reports
+//     show it changing): the weather's own type flags (WTHR DATA: pleasant, cloudy, rainy, snow) pick how much sun
+//     gets through: rain 0 and snow 0 (no sunlight, no beams, the room's shafts back as placed, like at night), cloudy
+//     0.35, while the weather changes it blends from the old weather to the new one. F1 sliders for the three.
 // 15 (v9): room shafts belong to their window. Seen in Hjerim (ELFX): each window has 3 to 6 haze shafts whose top
 //     ends sit about 160 units into the room, so the beams that replaced them began in mid air, away from any window,
 //     and shafts by windows facing away from the sun were turned to the sun and still shown. Each shaft now takes its
@@ -136,7 +141,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 9, 0, 0, 0 },
+	.Version = REL::Version{ 10, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -161,6 +166,7 @@ namespace
 		float       mergeDistance = 120.0f;   // window pieces closer than this are one window
 		float       northDegrees = 0.0f;      // turn the interior's compass (all interiors)
 		float       red = 1.0f, green = 0.9f, blue = 0.75f;
+		float       cloudy = 0.35f, rainy = 0.0f, snowy = 0.0f;  // (10) share of the sunlight in that weather
 		std::vector<std::string> words{ "window" };
 		std::vector<std::string> skipWords{ "frame", "sill", "shutter", "curtain", "bars" };
 		bool        logWindows = true;
@@ -230,6 +236,9 @@ namespace
 		g_set.red = f(L"fRed", g_set.red);
 		g_set.green = f(L"fGreen", g_set.green);
 		g_set.blue = f(L"fBlue", g_set.blue);
+		g_set.cloudy = std::clamp(f(L"fCloudySun", g_set.cloudy), 0.0f, 1.0f);
+		g_set.rainy = std::clamp(f(L"fRainSun", g_set.rainy), 0.0f, 1.0f);
+		g_set.snowy = std::clamp(f(L"fSnowSun", g_set.snowy), 0.0f, 1.0f);
 		g_set.words = Split(s(L"sWindowWords", "window"));
 		g_set.skipWords = Split(s(L"sSkipWords", "frame, sill, shutter, curtain, bars"));
 		g_set.logWindows = GetPrivateProfileIntW(L"General", L"bLogWindows", 1, kIniPath) != 0;
@@ -1228,7 +1237,42 @@ namespace
 
 	RE::NiColor g_sunColor{ 1.0f, 0.9f, 0.75f };
 
-	// where the sun is: unit vector from the room towards the sun, and how strong (0 = night)
+	// (10) how much sun one weather lets through, by its type flags (a weather with none of them counts as clear)
+	float WeatherSun(RE::TESWeather* a_w)
+	{
+		if (!a_w) {
+			return 1.0f;
+		}
+		using F = RE::TESWeather::WeatherDataFlag;
+		const auto& fl = a_w->data.flags;
+		if (fl.any(F::kRainy)) {
+			return g_set.rainy;
+		}
+		if (fl.any(F::kSnow)) {
+			return g_set.snowy;
+		}
+		if (fl.any(F::kCloudy)) {
+			return g_set.cloudy;
+		}
+		return 1.0f;
+	}
+
+	// (10) the outside weather's share of the sunlight; blends from the last weather while the weather changes
+	float WeatherFactor()
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !sky->currentWeather) {
+			return 1.0f;
+		}
+		const float now = WeatherSun(sky->currentWeather);
+		const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+		if (!sky->lastWeather || sky->lastWeather == sky->currentWeather || pct >= 1.0f) {
+			return now;
+		}
+		return WeatherSun(sky->lastWeather) + (now - WeatherSun(sky->lastWeather)) * pct;
+	}
+
+	// where the sun is: unit vector from the room towards the sun, and how strong (0 = night or rain)
 	bool SunNow(RE::NiPoint3& a_toSun, float& a_strength)
 	{
 		auto* cal = RE::Calendar::GetSingleton();
@@ -1252,7 +1296,7 @@ namespace
 		a_toSun = { flat * std::sin(hRoom), flat * std::cos(hRoom), std::sin(elev) };
 		// fades in over the first low-sun hours and out over the last ones
 		const float fade = std::clamp(f / 0.35f, 0.0f, 1.0f);
-		a_strength = g_set.strength * fade * fade * (3.0f - 2.0f * fade);
+		a_strength = g_set.strength * fade * fade * (3.0f - 2.0f * fade) * WeatherFactor();
 		// low sun turns orange
 		const float warm = std::clamp(1.0f - f / 0.5f, 0.0f, 1.0f);
 		g_sunColor = { g_set.red + (1.0f - g_set.red) * warm, g_set.green + (0.55f - g_set.green) * warm,
@@ -1766,7 +1810,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 9 room report\n";
+		o << "SunThroughWindows 10 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -1791,6 +1835,10 @@ namespace
 		o << "sun up " << up << " toward sun " << P3(toSun) << std::format(" strength {:.2f}", strength) << "\n";
 		if (auto* sky = RE::Sky::GetSingleton()) {
 			o << "weather " << FormText(sky->currentWeather) << "\n";
+			if (sky->currentWeather) {
+				o << std::format("weather flags 0x{:02X} (1 pleasant, 2 cloudy, 4 rainy, 8 snow), last ", sky->currentWeather->data.flags.underlying())
+				  << FormText(sky->lastWeather) << std::format(", change {:.2f}, sun let through {:.2f}\n", sky->currentWeatherPct, WeatherFactor());
+			}
 		}
 		o << "\n";
 
@@ -2091,6 +2139,17 @@ namespace
 			WriteIni(L"fNorthDegrees", F(g_set.northDegrees));
 		}
 		TextDisabled("If the sun comes in on the wrong side of a building, turn the compass.");
+		SeparatorText("Weather");
+		TextDisabled("How much sunlight comes in by the weather outside (0 = none, 1 = like a clear day).");
+		if (SliderFloat("Cloudy", &g_set.cloudy, 0.0f, 1.0f, "%.2f")) {
+			WriteIni(L"fCloudySun", F(g_set.cloudy));
+		}
+		if (SliderFloat("Rain", &g_set.rainy, 0.0f, 1.0f, "%.2f")) {
+			WriteIni(L"fRainSun", F(g_set.rainy));
+		}
+		if (SliderFloat("Snow", &g_set.snowy, 0.0f, 1.0f, "%.2f")) {
+			WriteIni(L"fSnowSun", F(g_set.snowy));
+		}
 		SeparatorText("Room report");
 		TextWrapped("If the sun does not come through a room's windows (modded or unusual windows): put a window in the middle of the screen, then save (no crosshair needed). "
 					"The report records the room, its windows, every object's 3D and textures, doors, lights and settings.");
