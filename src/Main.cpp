@@ -14,7 +14,15 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 10
+// SunThroughWindows 11
+// 11: lightning flashes through the windows when thunder is heard. A sound counts as thunder when its sound
+//     descriptor's editor ID has "thunder" in it (read as the game loads the plugins: BGSSoundDescriptorForm::
+//     SetFormEditorID, vtable slot 0x33) or a weather lists it as its thunder sound (WTHR SNAM type 3). When the game
+//     builds a handle for one (BSAudioManager::GetSoundHandle, ids 66404/67666) and then plays it (BSSoundHandle::Play
+//     66355/67616 or FadeInPlay 66384/67645) while you are in an interior with windows, the windows nearest you flash
+//     (2 or 3 quick flickers of cold white light from above outside, about half a second). Thunder you can't hear in a
+//     room (most vanilla interiors play none; True Storms, Audio Overhaul, Wander and others add interior thunder)
+//     gives no flash. F1: "Lightning flashes when thunder is heard" and its brightness. INI: bLightning, fLightning.
 // 10 (Nexus, phileaschen): the sunlight and beams came in rain and snow too: the brightness went by the hour only.
 //     Now it also goes by the weather outside (the sky keeps the outside weather while you are indoors; room reports
 //     show it changing): the weather's own type flags (WTHR DATA: pleasant, cloudy, rainy, snow) pick how much sun
@@ -133,6 +141,9 @@
 
 #include <Windows.h>
 
+#include <MinHook.h>
+#include <mutex>
+
 #include <cfloat>
 #include <filesystem>
 #include <map>
@@ -141,7 +152,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 10, 0, 0, 0 },
+	.Version = REL::Version{ 11, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -167,6 +178,8 @@ namespace
 		float       northDegrees = 0.0f;      // turn the interior's compass (all interiors)
 		float       red = 1.0f, green = 0.9f, blue = 0.75f;
 		float       cloudy = 0.35f, rainy = 0.0f, snowy = 0.0f;  // (10) share of the sunlight in that weather
+		bool        lightning = true;      // (11) flashes through the windows when thunder is heard
+		float       lightningStrength = 3.0f;
 		std::vector<std::string> words{ "window" };
 		std::vector<std::string> skipWords{ "frame", "sill", "shutter", "curtain", "bars" };
 		bool        logWindows = true;
@@ -239,6 +252,8 @@ namespace
 		g_set.cloudy = std::clamp(f(L"fCloudySun", g_set.cloudy), 0.0f, 1.0f);
 		g_set.rainy = std::clamp(f(L"fRainSun", g_set.rainy), 0.0f, 1.0f);
 		g_set.snowy = std::clamp(f(L"fSnowSun", g_set.snowy), 0.0f, 1.0f);
+		g_set.lightning = GetPrivateProfileIntW(L"General", L"bLightning", 1, kIniPath) != 0;
+		g_set.lightningStrength = std::clamp(f(L"fLightning", g_set.lightningStrength), 0.2f, 8.0f);
 		g_set.words = Split(s(L"sWindowWords", "window"));
 		g_set.skipWords = Split(s(L"sSkipWords", "frame, sill, shutter, curtain, bars"));
 		g_set.logWindows = GetPrivateProfileIntW(L"General", L"bLogWindows", 1, kIniPath) != 0;
@@ -1326,8 +1341,9 @@ namespace
 		return m;
 	}
 
-	void Place(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root)
+	void Place(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, const RE::NiColor* a_color = nullptr)
 	{
+		const RE::NiColor color = a_color ? *a_color : g_sunColor;
 		const RE::NiPoint3 pos = a_w.center + a_toSun * g_set.distance;
 		if (!a_lit.light) {
 			auto* light = RE::NiPointLight::Create();
@@ -1340,7 +1356,7 @@ namespace
 			light->local.rotate = LookAlong(-a_toSun);
 			auto& d = light->GetLightRuntimeData();
 			d.ambient = { 0, 0, 0 };
-			d.diffuse = g_sunColor;
+			d.diffuse = color;
 			const float reach = g_set.distance + g_set.range;
 			d.radius = { reach, reach, reach };
 			d.fade = a_strength;
@@ -1369,7 +1385,7 @@ namespace
 			a_lit.light->local.translate = pos;
 			a_lit.light->local.rotate = LookAlong(-a_toSun);
 			a_lit.light->GetLightRuntimeData().fade = a_strength;
-			a_lit.light->GetLightRuntimeData().diffuse = g_sunColor;
+			a_lit.light->GetLightRuntimeData().diffuse = color;
 			RE::NiUpdateData u{};
 			a_lit.light->Update(u);
 		}
@@ -1571,6 +1587,246 @@ namespace
 
 	// Runs on the game's main thread at the end of every frame, after the frame is drawn (Main::Update+0xC26, AE ID 36564).
 	// Lights and the scene graph are only changed here, never while the game's job threads are drawing.
+	// ---- (11) lightning flashes when thunder is heard ---------------------------------------------------------
+	std::mutex                          g_thunderLock;
+	std::set<const RE::BSISoundDescriptor*> g_thunderSounds;  // descriptors that are thunder
+	std::vector<std::uint32_t>          g_thunderHandles;     // handles built from them, not played yet
+	std::atomic<int>                    g_thunderHeard{ 0 };  // played since the last frame
+	std::atomic<std::uint32_t>          g_thunderCount{ 0 };  // (report)
+	std::vector<Lit>                    g_flash;              // the flash lights showing now
+	std::chrono::steady_clock::time_point g_flashStart;
+	int                                 g_flashPulses = 3;
+
+	struct SetEditorIDHook
+	{
+		static bool thunk(RE::BGSSoundDescriptorForm* a_form, const char* a_id)
+		{
+			const bool r = func(a_form, a_id);
+			if (a_id && a_form && Lower(a_id).find("thunder") != std::string::npos) {
+				std::lock_guard l(g_thunderLock);
+				g_thunderSounds.insert(static_cast<const RE::BSISoundDescriptor*>(a_form));
+			}
+			return r;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	using GetSoundHandle_t = bool (*)(RE::BSAudioManager*, RE::BSSoundHandle&, RE::BSISoundDescriptor*, std::uint32_t);
+	using Play_t = bool (*)(RE::BSSoundHandle*);
+	using FadeInPlay_t = bool (*)(RE::BSSoundHandle*, std::uint16_t);
+	GetSoundHandle_t g_origGetSoundHandle = nullptr;
+	Play_t           g_origPlay = nullptr;
+	FadeInPlay_t     g_origFadeInPlay = nullptr;
+
+	bool HookGetSoundHandle(RE::BSAudioManager* a_mgr, RE::BSSoundHandle& a_handle, RE::BSISoundDescriptor* a_desc, std::uint32_t a_flags)
+	{
+		const bool r = g_origGetSoundHandle(a_mgr, a_handle, a_desc, a_flags);
+		if (r && a_desc && a_handle.soundID != RE::BSSoundHandle::kInvalidID) {
+			std::lock_guard l(g_thunderLock);
+			if (g_thunderSounds.contains(a_desc)) {
+				if (g_thunderHandles.size() > 64) {
+					g_thunderHandles.erase(g_thunderHandles.begin());
+				}
+				g_thunderHandles.push_back(a_handle.soundID);
+			}
+		}
+		return r;
+	}
+
+	void NotePlayed(const RE::BSSoundHandle* a_h)
+	{
+		if (!a_h || a_h->soundID == RE::BSSoundHandle::kInvalidID) {
+			return;
+		}
+		std::lock_guard l(g_thunderLock);
+		auto it = std::find(g_thunderHandles.begin(), g_thunderHandles.end(), a_h->soundID);
+		if (it != g_thunderHandles.end()) {
+			g_thunderHandles.erase(it);
+			++g_thunderHeard;
+			++g_thunderCount;
+		}
+	}
+
+	bool HookPlay(RE::BSSoundHandle* a_h)
+	{
+		const bool r = g_origPlay(a_h);
+		if (r) {
+			NotePlayed(a_h);
+		}
+		return r;
+	}
+
+	bool HookFadeInPlay(RE::BSSoundHandle* a_h, std::uint16_t a_ms)
+	{
+		const bool r = g_origFadeInPlay(a_h, a_ms);
+		if (r) {
+			NotePlayed(a_h);
+		}
+		return r;
+	}
+
+	void InstallThunderHooks()
+	{
+		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_BGSSoundDescriptorForm[0] };
+		SetEditorIDHook::func = vtbl.write_vfunc(0x33, SetEditorIDHook::thunk);
+		const auto init = MH_Initialize();
+		if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
+			logger::error("lightning: MinHook did not start ({}): no lightning flashes", static_cast<int>(init));
+			return;
+		}
+		struct H
+		{
+			std::uintptr_t addr;
+			void*          detour;
+			void**         orig;
+			const char*    name;
+		} hooks[] = {
+			{ REL::RelocationID(66404, 67666).address(), reinterpret_cast<void*>(&HookGetSoundHandle), reinterpret_cast<void**>(&g_origGetSoundHandle), "BSAudioManager::GetSoundHandle" },
+			{ REL::RelocationID(66355, 67616).address(), reinterpret_cast<void*>(&HookPlay), reinterpret_cast<void**>(&g_origPlay), "BSSoundHandle::Play" },
+			{ REL::RelocationID(66384, 67645).address(), reinterpret_cast<void*>(&HookFadeInPlay), reinterpret_cast<void**>(&g_origFadeInPlay), "BSSoundHandle::FadeInPlay" },
+		};
+		for (auto& h : hooks) {
+			if (MH_CreateHook(reinterpret_cast<void*>(h.addr), h.detour, h.orig) != MH_OK || MH_EnableHook(reinterpret_cast<void*>(h.addr)) != MH_OK) {
+				logger::error("lightning: could not hook {} at {:X}: no lightning flashes", h.name, h.addr);
+				return;
+			}
+		}
+		logger::info("lightning: listening for thunder sounds");
+	}
+
+	// at kDataLoaded: the weathers' own thunder sounds count too (whatever their editor IDs)
+	void AddWeatherThunder()
+	{
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		if (!dh) {
+			return;
+		}
+		std::size_t fromWeathers = 0;
+		std::lock_guard l(g_thunderLock);
+		for (auto* w : dh->GetFormArray<RE::TESWeather>()) {
+			if (!w) {
+				continue;
+			}
+			for (auto* snd : w->sounds) {
+				if (snd && snd->type == RE::TESWeather::SoundType::kThunder) {
+					if (auto* f = RE::TESForm::LookupByID<RE::BGSSoundDescriptorForm>(snd->soundFormID)) {
+						fromWeathers += g_thunderSounds.insert(static_cast<const RE::BSISoundDescriptor*>(f)).second ? 1 : 0;
+					}
+				}
+			}
+		}
+		logger::info("lightning: {} thunder sounds ({} more from the weathers' thunder lists)", g_thunderSounds.size(), fromWeathers);
+	}
+
+	void RemoveFlash()
+	{
+		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		for (auto& l : g_flash) {
+			if (l.light) {
+				if (ssn) {
+					ssn->RemoveLight(l.light.get());
+				}
+				if (auto* parent = l.light->parent) {
+					parent->DetachChild2(l.light.get());
+				}
+			}
+		}
+		g_flash.clear();
+	}
+
+	// brightness of the flash t seconds after it starts: 2 or 3 quick flickers, each one fading out
+	float FlashLevel(float a_t)
+	{
+		static const float kAt[3] = { 0.0f, 0.16f, 0.36f };
+		static const float kPeak[3] = { 1.0f, 0.55f, 0.85f };
+		float v = 0;
+		for (int i = 0; i < g_flashPulses; ++i) {
+			const float d = a_t - kAt[i];
+			if (d >= 0 && d < 0.12f) {
+				v = std::max(v, kPeak[i] * (1.0f - d / 0.12f));
+			}
+		}
+		return v;
+	}
+
+	// every frame, main thread
+	void FlashFrame()
+	{
+		const int heard = g_thunderHeard.exchange(0);
+		auto*     player = RE::PlayerCharacter::GetSingleton();
+		auto*     cell = player ? player->GetParentCell() : nullptr;
+		auto*     loaded = cell ? cell->GetRuntimeData().loadedData : nullptr;
+		auto*     root = loaded ? loaded->cell3D.get() : nullptr;
+		const bool can = g_set.enabled && g_set.lightning && g_gameReady && !Busy() && cell && cell == g_cell && cell->IsInteriorCell() && root &&
+		                 !g_windows.empty();
+		if (!can) {
+			if (!g_flash.empty()) {
+				RemoveFlash();
+			}
+			return;
+		}
+		const auto now = std::chrono::steady_clock::now();
+		if (heard > 0) {
+			g_flashStart = now;
+			g_flashPulses = 2 + static_cast<int>(GetTickCount() % 2);
+			if (g_set.logWindows) {
+				logger::info("lightning: thunder heard, the windows flash");
+			}
+			if (g_flash.empty()) {
+				// the windows nearest you (any side: lightning lights the whole sky)
+				std::vector<std::pair<float, std::size_t>> pick;
+				const auto me = player->GetPosition();
+				for (std::size_t i = 0; i < g_windows.size(); ++i) {
+					const float d = g_windows[i].center.GetDistance(me);
+					if (d <= g_set.nearestWindow) {
+						pick.push_back({ d, i });
+					}
+				}
+				std::sort(pick.begin(), pick.end());
+				const std::size_t n = std::min<std::size_t>(pick.size(), std::max(1, g_set.maxWindows));
+				for (std::size_t k = 0; k < n; ++k) {
+					g_flash.push_back({ pick[k].second, nullptr, nullptr });
+				}
+			}
+		}
+		if (g_flash.empty()) {
+			return;
+		}
+		const float t = std::chrono::duration<float>(now - g_flashStart).count();
+		if (t > 0.6f) {
+			RemoveFlash();
+			return;
+		}
+		static const RE::NiColor kFlash{ 0.82f, 0.88f, 1.0f };
+		const float level = g_set.lightningStrength * FlashLevel(t);
+		for (auto& l : g_flash) {
+			if (l.window >= g_windows.size()) {
+				continue;
+			}
+			const auto& w = g_windows[l.window];
+			RE::NiPoint3 out{ w.center.x - g_roomCenter.x, w.center.y - g_roomCenter.y, 0 };
+			if (out.Length() < 1.0f) {
+				out = { 0, 1, 0 };
+			}
+			out.Unitize();
+			RE::NiPoint3 toFlash = out + RE::NiPoint3{ 0, 0, 0.9f };  // high in the sky outside that window
+			toFlash.Unitize();
+			Place(l, w, toFlash, std::max(level, 0.0f), root, &kFlash);
+		}
+	}
+
+	void GuardedFlash()
+	{
+		__try {
+			FlashFrame();
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			static int n = 0;
+			if (n++ < 5) {
+				logger::error("error {:08X} in the lightning flash", GetExceptionCode());
+			}
+		}
+	}
+
 	// ---- sunlight first in the shadow-light slots (version 5) -------------------------------------------------
 	// How the game picks its shadow-casting lights (SkyrimSE.exe 1.6.1170, checked in the disassembly): every frame
 	// the renderer (ids 107137 and 52729) walks ShadowSceneNode::activeShadowLights (+0x148) IN ORDER and gives a
@@ -1581,7 +1837,7 @@ namespace
 	// to the camera first: when there are more than 4, the ones that miss out are the farthest away.
 	void SunFirst()
 	{
-		if (!g_set.enabled || !g_set.sunFirst || g_lit.empty()) {
+		if (!g_set.enabled || !g_set.sunFirst || (g_lit.empty() && g_flash.empty())) {
 			return;
 		}
 		auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
@@ -1596,7 +1852,8 @@ namespace
 		mine.reserve(arr.size());
 		others.reserve(arr.size());
 		for (auto& l : arr) {
-			const bool isMine = l && std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& a) { return a.bsLight.get() == l.get(); });
+			const bool isMine = l && (std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& a) { return a.bsLight.get() == l.get(); }) ||
+			                          std::any_of(g_flash.begin(), g_flash.end(), [&](const Lit& a) { return a.bsLight.get() == l.get(); }));
 			(isMine ? mine : others).push_back(l);
 		}
 		if (mine.empty()) {
@@ -1634,6 +1891,7 @@ namespace
 		static void thunk()
 		{
 			func();
+			GuardedFlash();  // (11) before SunFirst, so a new flash light gets a shadow slot this frame
 			SunFirst();
 			static bool logged = false;
 			if (!logged) {
@@ -1810,7 +2068,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 10 room report\n";
+		o << "SunThroughWindows 11 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -1838,6 +2096,11 @@ namespace
 			if (sky->currentWeather) {
 				o << std::format("weather flags 0x{:02X} (1 pleasant, 2 cloudy, 4 rainy, 8 snow), last ", sky->currentWeather->data.flags.underlying())
 				  << FormText(sky->lastWeather) << std::format(", change {:.2f}, sun let through {:.2f}\n", sky->currentWeatherPct, WeatherFactor());
+			{
+				std::lock_guard l(g_thunderLock);
+				o << std::format("lightning {} (brightness {:.2f}): {} thunder sounds known, thunder heard {} times this session\n",
+					g_set.lightning ? "on" : "off", g_set.lightningStrength, g_thunderSounds.size(), g_thunderCount.load());
+			}
 			}
 		}
 		o << "\n";
@@ -2150,6 +2413,13 @@ namespace
 		if (SliderFloat("Snow", &g_set.snowy, 0.0f, 1.0f, "%.2f")) {
 			WriteIni(L"fSnowSun", F(g_set.snowy));
 		}
+		if (Checkbox("Lightning flashes when thunder is heard", &g_set.lightning)) {
+			WriteIni(L"bLightning", g_set.lightning ? L"1" : L"0");
+		}
+		TextDisabled("Only thunder you can hear in the room flashes the windows (needs a mod with interior thunder).");
+		if (SliderFloat("Lightning brightness", &g_set.lightningStrength, 0.2f, 8.0f, "%.2f")) {
+			WriteIni(L"fLightning", F(g_set.lightningStrength));
+		}
 		SeparatorText("Room report");
 		TextWrapped("If the sun does not come through a room's windows (modded or unusual windows): put a window in the middle of the screen, then save (no crosshair needed). "
 					"The report records the room, its windows, every object's 3D and textures, doors, lights and settings.");
@@ -2193,6 +2463,7 @@ namespace
 			g_gameReady = false;
 			// sent on the main thread before the load starts: take the lights away now
 			RemoveLights();
+			RemoveFlash();
 			RemoveCasters();
 			g_maskPieces.clear();
 			g_alphaTemplate.reset();
@@ -2201,6 +2472,7 @@ namespace
 			g_cell = nullptr;
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
+			AddWeatherThunder();
 			RegisterMenu();
 			break;
 		default:
@@ -2212,11 +2484,12 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 7 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows 11 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	if (!InstallMainUpdateHook()) {
 		return true;
 	}
+	InstallThunderHooks();  // (11) before the plugins load: the sound editor IDs are read as they load
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
 }
