@@ -14,7 +14,11 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 7
+// SunThroughWindows 8
+// 8 (Nexus): sunbeams out of a stone wall in the Windhelm Hall of the Dead catacombs (room report 2026-12-22: no window
+//   found in the room, 7 ELFX dust shafts FXAmbBeamDust03/04 by the candle niches, all "turned 1" to the sun). Light shafts
+//   that no window is near are the room's own haze, not daylight: they are now left as their plugin placed them (no
+//   turning, no beam in their place). The room report header said version 4; it now says the version it is.
 // 7 (Nexus): moving "Light beam brightness" or "Light beam steepness" in the F1 menu made the beams vanish. Each change
 //   took every beam out of the room from the menu's drawing thread, and they were only made again by the next update
 //   after the menu closed, so the beams were gone while you adjusted them. Now brightness is changed in place on the
@@ -126,7 +130,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 7, 0, 0, 0 },
+	.Version = REL::Version{ 8, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -1151,6 +1155,29 @@ namespace
 		if (g_set.patternShadows) {
 			MakeCasters();
 		}
+		// (8) only light shafts that daylight can reach are turned or replaced by a beam: one with no window within
+		// kShaftWindowReach is the room's own haze (ELFX puts dusty shafts by the candle niches of the Windhelm Hall of the
+		// Dead catacombs, a room with no window at all), and turning it to the sun made sunbeams out of a stone wall.
+		// The farthest daylight shaft in the tested rooms was about 1,000 from a window (the Bannered Mare roof slats).
+		{
+			constexpr float kShaftWindowReach = 1500.0f;
+			std::size_t     kept = 0, left = 0;
+			std::erase_if(g_shafts, [&](const Shaft& a_sh) {
+				const bool nearWindow = std::any_of(g_windows.begin(), g_windows.end(),
+					[&](const Window& a_w) { return a_w.center.GetDistance(a_sh.top) <= kShaftWindowReach; });
+				if (nearWindow) {
+					++kept;
+					return false;
+				}
+				++left;
+				logger::info("  light shaft {:08X} at ({:.0f}, {:.0f}, {:.0f}): no window within {:.0f}, left as placed", a_sh.ref ? a_sh.ref->GetFormID() : 0,
+					a_sh.top.x, a_sh.top.y, a_sh.top.z, kShaftWindowReach);
+				return true;
+			});
+			if (left) {
+				logger::info("  light shafts: {} by a window, {} with no window near (not daylight, left as placed)", kept, left);
+			}
+		}
 		logger::info("{:08X} '{}': {} windows, {} light shafts ({} objects with 3D, {} errors); {} building pieces made two-sided",
 			a_cell->GetFormID(), a_cell->GetFullName() ? a_cell->GetFullName() : "", g_windows.size(), g_shafts.size(), with3D, errors, g_twoSided);
 		if (g_set.logWindows) {
@@ -1701,7 +1728,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 4 room report\n";
+		o << "SunThroughWindows 8 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";

@@ -1,3 +1,7 @@
+Version 8:
+- Fix: rooms with no windows got sunbeams coming out of the walls (for example the catacombs under the Hall of the Dead in Windhelm). Those were the room's own dust shafts (ELFX puts them by the candle niches), and the mod turned them to point along the sunlight as if they came through a window. Light shafts with no window near them are now left exactly as their mod placed them.
+- The room report now shows the right version number.
+
 Version 7:
 - Fix: moving "Light beam brightness" or "Light beam steepness" in the F1 menu made the light beams vanish, so you could not see what you were adjusting. Each change took every beam out of the room, and they only came back after the menu closed. Now the brightness changes on the beams already showing, live while you drag the slider, and a new steepness re-aims them; nothing disappears.
 - A remade beam now always starts from the beam's own brightness, so beams can no longer get dimmer each time they are made again.
