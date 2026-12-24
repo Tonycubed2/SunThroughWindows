@@ -14,7 +14,13 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 12
+// SunThroughWindows 13
+// 13 (Nexus): more sunny windows. The 4 shadow-light slots are the game's (the renderer gives a shadow map only to
+//     the first 4 shadow lights, ids 107137 and 52729), so more shadowed windows are not possible. Mods like Native
+//     Mesh Light Flicker Fix raise the other limit, the plain lights one mesh can take. iExtraWindows (F1: "Extra sunny
+//     windows") gives that many more sunny windows a light beam and a plain sunlight without a shadow: a soft pool
+//     of sun where the window's light lands. Off (0) by default: without such a fix, plain lights past the mesh limit
+//     make walls and floors flicker.
 // 12 (Nexus, Kulharin): Dragonsreach with Lux flickered, lights vanished and a glitched pattern covered the floor and
 //     rugs (3 room reports, 8/10/12 h). Causes found in the reports, the code and SkyrimSE.exe 1.6.1170:
 //     - our sun and lightning lights were made with shadow depth bias 0. The game makes every placed shadow light with
@@ -193,6 +199,7 @@ namespace
 	{
 		bool        enabled = true;
 		int         maxWindows = 2;        // shadow lights used at once (the engine draws 4 in all)
+		int         extraWindows = 0;      // (13) more sunny windows with a beam and a plain light (no shadow)
 		float       strength = 1.6f;       // light brightness at noon
 		float       beamScale = 1.2f;      // cone covers the window size times this
 		float       distance = 800.0f;     // how far outside the window the light sits
@@ -262,6 +269,7 @@ namespace
 		};
 		g_set.enabled = GetPrivateProfileIntW(L"General", L"bEnabled", 1, kIniPath) != 0;
 		g_set.maxWindows = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"General", L"iMaxWindows", 2, kIniPath)), 0, 4);
+		g_set.extraWindows = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"General", L"iExtraWindows", 0, kIniPath)), 0, 24);
 		g_set.strength = f(L"fStrength", g_set.strength);
 		g_set.beamScale = std::clamp(f(L"fBeamScale", g_set.beamScale), 0.3f, 4.0f);
 		g_set.distance = f(L"fLightDistance", g_set.distance);
@@ -292,6 +300,7 @@ namespace
 		g_set.beamGlow = std::clamp(f(L"fBeamGlow", g_set.beamGlow), 0.05f, 2.0f);
 		g_set.beamSteep = std::clamp(f(L"fBeamSteepness", g_set.beamSteep), 0.0f, 89.0f);
 		g_set.shaftWords = Split(s(L"sShaftWords", "fxambbeam, lightbeam, fxlightrays, lightray"));
+		logger::info("Settings: extra windows (beam and plain light) {}", g_set.extraWindows);
 		logger::info("Settings: on={} windows={} strength={} beam={} distance={} range={} sunHeight={} day {}-{}h", g_set.enabled,
 			g_set.maxWindows, g_set.strength, g_set.beamScale, g_set.distance, g_set.range, g_set.maxElevation, g_set.sunrise,
 			g_set.sunset);
@@ -341,6 +350,7 @@ namespace
 		RE::NiPointer<RE::BSLight>      bsLight;
 		float                           fov = 0;
 		Beam                            beam;  // its light beam
+		bool                            shadow = true;  // (13) false: an extra window's plain light (no shadow map)
 	};
 
 	RE::TESObjectCELL*  g_cell = nullptr;
@@ -1561,6 +1571,59 @@ namespace
 		return m;
 	}
 
+	// (13) an extra window: a plain (no shadow) point light where its sunlight lands (from the beam's ray cast), a
+	// soft pool of sun on the floor. Plain lights take no shadow-light slot; they count towards the lights one mesh
+	// can take (raised by mods like Native Mesh Light Flicker Fix).
+	void PlacePlain(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root)
+	{
+		RE::NiPoint3 travel = a_lit.beam.haveReach ? a_lit.beam.reachTravel : -a_toSun;
+		const float  len = travel.Length();
+		if (len < 0.01f) return;
+		travel = travel / len;
+		const float  reach = a_lit.beam.haveReach ? std::clamp(a_lit.beam.reach, 60.0f, 2000.0f) : 250.0f;
+		const RE::NiPoint3 pos = a_w.center + travel * (reach * 0.85f) + RE::NiPoint3{ 0, 0, 40.0f };
+		const float  radius = std::clamp(std::max(a_w.size, 40.0f) * 2.5f * g_set.beamScale, 150.0f, 900.0f);
+		const float  fade = a_strength * 0.6f;
+		if (!a_lit.light) {
+			auto* light = RE::NiPointLight::Create();
+			if (!light) return;
+			a_lit.light.reset(light);
+			a_root->AttachChild(light, true);
+			light->local.translate = pos;
+			auto& d = light->GetLightRuntimeData();
+			d.ambient = { 0, 0, 0 };
+			d.diffuse = g_sunColor;
+			d.radius = { radius, radius, radius };
+			d.fade = fade;
+			RE::NiUpdateData u{};
+			light->Update(u);
+			RE::ShadowSceneNode::LIGHT_CREATE_PARAMS p{};
+			p.dynamic = true;
+			p.shadowLight = false;
+			p.portalStrict = false;
+			p.affectLand = false;
+			p.affectWater = true;
+			p.neverFades = true;
+			p.fov = 2.0f * kPi;
+			p.falloff = 1.0f;
+			p.nearDistance = 5.0f;
+			p.depthBias = 1.0f;
+			p.sceneGraphIndex = 0;
+			auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+			a_lit.bsLight.reset(ssn ? ssn->AddLight(light, p) : nullptr);
+			logger::info("plain sun light for an extra window at ({:.0f}, {:.0f}, {:.0f}): lands at ({:.0f}, {:.0f}, {:.0f}), radius {:.0f}",
+				a_w.center.x, a_w.center.y, a_w.center.z, pos.x, pos.y, pos.z, radius);
+		} else {
+			a_lit.light->local.translate = pos;
+			auto& d = a_lit.light->GetLightRuntimeData();
+			d.fade = fade;
+			d.diffuse = g_sunColor;
+			d.radius = { radius, radius, radius };
+			RE::NiUpdateData u{};
+			a_lit.light->Update(u);
+		}
+	}
+
 	void Place(Lit& a_lit, const Window& a_w, const RE::NiPoint3& a_toSun, float a_strength, RE::NiNode* a_root, const RE::NiColor* a_color = nullptr)
 	{
 		const RE::NiColor color = a_color ? *a_color : g_sunColor;
@@ -1734,8 +1797,8 @@ namespace
 				pick.push_back({ litNow ? d - std::max(250.0f, d * 0.25f) : d, i });
 			}
 			std::sort(pick.begin(), pick.end());
-			if (pick.size() > static_cast<std::size_t>(g_set.maxWindows)) {
-				pick.resize(g_set.maxWindows);
+			if (pick.size() > static_cast<std::size_t>(g_set.maxWindows + g_set.extraWindows)) {
+				pick.resize(g_set.maxWindows + g_set.extraWindows);
 			}
 		}
 		// lights on windows no longer picked go
@@ -1753,15 +1816,29 @@ namespace
 				++it;
 			}
 		}
-		for (const auto& [d, i] : pick) {
+		// (13) the nearest iMaxWindows windows get the shadow lights; the next iExtraWindows a plain light
+		for (std::size_t k = 0; k < pick.size(); ++k) {
+			const std::size_t i = pick[k].second;
+			const bool        shadow = k < static_cast<std::size_t>(g_set.maxWindows);
 			auto it = std::find_if(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.window == i; });
 			if (it == g_lit.end()) {
 				g_lit.push_back({ i, nullptr, nullptr });
 				it = std::prev(g_lit.end());
+				it->shadow = shadow;
 			}
-			Place(*it, g_windows[i], toSun, strength, root);
+			if (it->shadow != shadow) {  // it moved between the shadow and the plain windows: its light is made again
+				if (it->light) {
+					if (ssn) ssn->RemoveLight(it->light.get());
+					if (auto* parent = it->light->parent) parent->DetachChild2(it->light.get());
+				}
+				it->light.reset();
+				it->bsLight.reset();
+				it->shadow = shadow;
+			}
 			PlaceBeam(it->beam, g_windows[i].center, toSun, g_set.beams && strength > 0.15f && !ShaftAt(g_windows[i].center), root, cell,
 				player->GetPosition().z, std::format("window ({:.0f}, {:.0f}, {:.0f})", g_windows[i].center.x, g_windows[i].center.y, g_windows[i].center.z));
+			if (shadow) Place(*it, g_windows[i], toSun, strength, root);
+			else PlacePlain(*it, g_windows[i], toSun, strength, root);
 		}
 		ShaftBeams(sunUp, toSun, strength, root, cell, player->GetPosition().z);
 		const char* name = cell->GetFullName();
@@ -1770,8 +1847,8 @@ namespace
 		for (const auto& l : g_lit) {
 			if (l.window < g_windows.size()) {
 				const auto& w = g_windows[l.window];
-				st += std::format("\n  lit window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you, its sunlight goes {:.0f} units",
-					w.center.x, w.center.y, w.center.z, w.center.GetDistance(player->GetPosition()), l.beam.reach);
+				st += std::format("\n  {} window at ({:.0f}, {:.0f}, {:.0f}), {:.0f} units from you, its sunlight goes {:.0f} units",
+					l.shadow ? "lit" : "extra (no shadow)", w.center.x, w.center.y, w.center.z, w.center.GetDistance(player->GetPosition()), l.beam.reach);
 			}
 		}
 		if (strength <= 0.01f) {
@@ -2629,6 +2706,10 @@ namespace
 			WriteIni(L"iMaxWindows", std::to_wstring(g_set.maxWindows));
 		}
 		TextDisabled("The game draws at most 4 shadow-casting lights in all; ELFX and torches use some of them.");
+		if (SliderInt("Extra sunny windows (no shadow)", &g_set.extraWindows, 0, 24)) {
+			WriteIni(L"iExtraWindows", std::to_wstring(g_set.extraWindows));
+		}
+		TextDisabled("More windows get a light beam and a soft sunlight without the window shadow. Needs Native Mesh Light Flicker Fix or Light Limit Fix: without one, walls and floors can flicker.");
 		if (SliderFloat("Brightness", &g_set.strength, 0.2f, 4.0f, "%.2f")) {
 			WriteIni(L"fStrength", F(g_set.strength));
 		}
