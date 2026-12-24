@@ -1,3 +1,13 @@
+Version 12:
+- Fix (Dragonsreach with Lux): light flickering, lights going out and a glitched pattern over the floor and rugs. Causes and fixes:
+- The sun lights were made with no shadow depth bias, so lit floors and rugs shadowed themselves (striped pattern). They now use the game's own value for placed lights (1.0).
+- Lux places hundreds of dust shafts (up to 72 at one window); each one got its own beam down into the floor, about 170 overlapping beams at once. Shafts close together at one window now share one beam.
+- Shafts with no beam of ours were turned straight along the sunlight, which in the morning lays them through the floor. They now point the same way as the beams.
+- Which side of a window is outside came from the middle of the room, which is wrong for the side walls of long halls. It now comes from the window's own shape.
+- The lit windows were chosen again every half second by distance alone, so a few steps moved the sunlight to other windows. A lit window now keeps its light until another sunny window is clearly nearer.
+- With more than 4 shadow lights (Lux uses 4 in Dragonsreach), which room lights the game left out changed as you moved, so they blinked. They now stay the same until another light is much nearer. The game still draws only 4 shadow lights in all.
+- Room report: light shaft groups and their beams, shafts left as placed (and why), and how each window's outside was found.
+
 Version 11:
 - New: lightning flashes through the windows when you can hear thunder in the room. Each time a thunder sound plays while you are indoors, the windows nearest you flash 2 or 3 times with cold white light from the sky outside. Silent thunder gives no flash: most vanilla interiors play no thunder, so this needs a mod that adds interior thunder (True Storms, Audio Overhaul, Wander and others). A sound counts as thunder when its name says thunder or a weather uses it as its thunder sound, so it works with weather and sound mods without patches.
 - F1 menu: "Lightning flashes when thunder is heard" and "Lightning brightness". INI: bLightning=1, fLightning=3.0.

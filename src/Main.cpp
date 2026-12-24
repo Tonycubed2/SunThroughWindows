@@ -14,7 +14,33 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 11
+// SunThroughWindows 12
+// 12 (Nexus, Kulharin): Dragonsreach with Lux flickered, lights vanished and a glitched pattern covered the floor and
+//     rugs (3 room reports, 8/10/12 h). Causes found in the reports, the code and SkyrimSE.exe 1.6.1170:
+//     - our sun and lightning lights were made with shadow depth bias 0. The game makes every placed shadow light with
+//       the ref's light data bias or 1.0 (id 17610 at 0x14026f166 -> 0x1402f9c50 -> 0x140167430: ExtraLightData +0x1C,
+//       else the constant 1.0 at 0x141ad2870). With 0 the lit floor and rugs shadowed themselves (shadow acne): the
+//       striped pattern. Now 1.0, like the game's own lights.
+//     - Lux puts 476 dust shafts in Dragonsreach (up to 72 at one window, stacked a few units apart), and every one on
+//       the sunny side got its own full-length beam of ours down into the floor: about 170 overlapping beams at 10 h.
+//       Shafts of one window whose beam starts lie within 150 units (flat) now share ONE beam (from their highest start).
+//     - shafts left showing (where no beam of ours fits) were turned straight along the sunlight, which at 8 h is only
+//       26 degrees down, so they lay through the floor. They now point the same way as our beams (at least
+//       fBeamSteepness down, straight down where the sunlight would leave the room).
+//     - a window's outward side was taken from the room's centre (the average object position). In a long hall that is
+//       wrong for the side walls: the east windows of Dragonsreach (x 383) were taken to face south-east (0.4, -0.9);
+//       Lux's own shafts at them point -X, so they face east. Each window piece's wall direction now comes from its own
+//       vertices (the flat, thin side of the pane); the room centre only says which of the two sides is outside. Used
+//       for which windows face the sun, the shafts' window side, the pattern casters and the lightning.
+//     - the lit windows were picked again every half second by distance alone: walking a few steps swapped them, so a
+//       sun light went out and came back at another window (each report had other windows lit). A lit window now keeps
+//       its light until another sunny window is clearly nearer (250 units or a quarter of its distance).
+//     - with Lux's 4 shadow lights and our 2 the game has 6 and draws 4; the others were sorted nearest-first every
+//       frame, so which 2 Lux lights went dark changed as the camera moved: Lux's lights blinked. The ones that have a
+//       slot now keep it until another is much nearer (0.6 of the distance). The 4-light limit itself is the game's.
+//     Room report: the shafts left as placed (and why), the shaft groups with their beams, how each window's outward
+//     side was found. Sleeping Giant (beam not moving): our beams and turned shafts are re-aimed from the hour every
+//     update in the code; a beam that stays put is a shaft this mod left as placed - the report now lists those.
 // 11: lightning flashes through the windows when thunder is heard. A sound counts as thunder when its sound
 //     descriptor's editor ID has "thunder" in it (read as the game loads the plugins: BGSSoundDescriptorForm::
 //     SetFormEditorID, vtable slot 0x33) or a weather lists it as its thunder sound (WTHR SNAM type 3). When the game
@@ -152,7 +178,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 11, 0, 0, 0 },
+	.Version = REL::Version{ 12, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -279,6 +305,10 @@ namespace
 		float        size = 0;    // distance from the centre to the far edge of its pieces
 		std::string  texture;
 		std::vector<std::string> pieces;  // "ref formID / shape name / texture" of each piece
+		// (12) each piece's wall direction (flat, sign not known yet) and weight; outward is set once the room centre is known
+		std::vector<std::pair<RE::NiPoint3, float>> normals;
+		RE::NiPoint3 outward;
+		std::string  outwardFrom = "room centre";
 	};
 
 	// a light beam: a copy of g_set.beamModel from a window or roof opening along the sunlight to where it lands
@@ -331,6 +361,7 @@ namespace
 	{
 		RE::NiPointer<RE::BSGeometry> geo;
 		std::string                   mask;
+		std::size_t                   window = SIZE_MAX;  // (12) its window in g_windows (for the outward side)
 	};
 	std::vector<MaskPiece>                     g_maskPieces;
 	std::vector<RE::NiPointer<RE::BSGeometry>> g_casters;
@@ -418,6 +449,46 @@ namespace
 	// one object's 3D: window pieces into g_windows (no C++ objects here: an access violation is caught and logged)
 	RE::TESObjectREFR* g_curRef = nullptr;  // the object whose 3D ScanGeometry is looking at
 
+	void Vertices(RE::BSGeometry* a_geo, std::vector<RE::NiPoint3>& a_out);
+
+	// (12) the wall direction of a window pane from its own vertices: the pane is wide and thin seen from above, so the
+	// thin direction of its flat (x, y) spread is the way it faces. False when the shape has no vertex copy or is not
+	// clearly flat (a skylight, a round window): then the room centre decides as before.
+	bool PaneNormal(RE::BSGeometry* a_geo, RE::NiPoint3& a_n)
+	{
+		std::vector<RE::NiPoint3> pts;
+		Vertices(a_geo, pts);
+		if (pts.size() < 3) {
+			return false;
+		}
+		double mx = 0, my = 0;
+		for (const auto& p : pts) {
+			mx += p.x;
+			my += p.y;
+		}
+		mx /= pts.size();
+		my /= pts.size();
+		double sxx = 0, syy = 0, sxy = 0;
+		for (const auto& p : pts) {
+			const double dx = p.x - mx, dy = p.y - my;
+			sxx += dx * dx;
+			syy += dy * dy;
+			sxy += dx * dy;
+		}
+		sxx /= pts.size();
+		syy /= pts.size();
+		sxy /= pts.size();
+		const double half = 0.5 * (sxx + syy);
+		const double disc = std::sqrt(0.25 * (sxx - syy) * (sxx - syy) + sxy * sxy);
+		const double lmax = half + disc, lmin = half - disc;
+		if (lmax < 25.0 || lmax < 9.0 * std::max(lmin, 0.0)) {
+			return false;  // not at least 3 times wider than it is thick (or tiny)
+		}
+		const double th = 0.5 * std::atan2(2.0 * sxy, sxx - syy);  // the wide direction
+		a_n = { static_cast<float>(-std::sin(th)), static_cast<float>(std::cos(th)), 0.0f };
+		return true;
+	}
+
 	void ScanGeometry(RE::BSGeometry* a_geo, std::set<std::string>& a_seen)
 	{
 		const auto tex = Lower(TextureOf(a_geo));
@@ -449,6 +520,8 @@ namespace
 			}
 		}
 		const float wgt = std::max(b.radius, 1.0f);
+		RE::NiPoint3 paneN;
+		const bool   havePaneN = PaneNormal(a_geo, paneN);
 		if (into) {
 			into->center = (into->center * into->weight + b.center * wgt) / (into->weight + wgt);
 			into->weight += wgt;
@@ -459,9 +532,12 @@ namespace
 		}
 		into->pieces.push_back(std::format("{:08X} / {} / {}", g_curRef ? g_curRef->GetFormID() : 0, a_geo->name.c_str() ? a_geo->name.c_str() : "",
 			tex));
+		if (havePaneN) {
+			into->normals.push_back({ paneN, wgt });
+		}
 		a_seen.insert(tex);
 		if (auto mask = MaskFor(tex); !mask.empty()) {
-			g_maskPieces.push_back({ RE::NiPointer<RE::BSGeometry>(a_geo), std::move(mask) });
+			g_maskPieces.push_back({ RE::NiPointer<RE::BSGeometry>(a_geo), std::move(mask), static_cast<std::size_t>(into - g_windows.data()) });
 		}
 	}
 
@@ -520,16 +596,45 @@ namespace
 		bool                             hidden = false;  // hidden while a light beam of ours shows in its place
 		int                              window = -1;     // (9) its nearest window in g_windows (-1: none near)
 		RE::NiPoint3                     start;           // (9) its top moved out to that window's wall: where our beam starts
-		Beam                             beam;            // our long beam from its top, in its place
+		int                              group = -1;      // (12) its group in g_shaftGroups (the group has the beam)
 	};
 	std::vector<Shaft> g_shafts;
 
-	// (9) a window's outward direction: from the room's centre to the window, flat (as the window picking uses)
-	RE::NiPoint3 Outward(const Window& a_w)
+	// (12) shafts of one window whose beam starts are close together share one beam of ours (Lux stacks up to 72 dust
+	// shafts at one Dragonsreach window; one beam each made about 170 overlapping beams down into the floor)
+	struct ShaftGroup
+	{
+		std::vector<std::size_t> members;
+		int                      window = -1;
+		RE::NiPoint3             seed;   // the first member's start (the group takes shafts within kGroupReach of it)
+		RE::NiPoint3             start;  // where its beam starts: the members' middle (flat), at the highest start
+		Beam                     beam;
+	};
+	std::vector<ShaftGroup> g_shaftGroups;
+	constexpr float         kGroupReach = 150.0f;
+
+	// (12) why each light shaft of the room is left as its plugin placed it (for the room report)
+	std::vector<std::string> g_shaftsLeft;
+
+	void ClearShafts()
+	{
+		g_shafts.clear();
+		g_shaftGroups.clear();
+		g_shaftsLeft.clear();
+	}
+
+	// (9) a window's outward direction, flat. (12) Found once per room (FinishWindows): from its panes' own wall
+	// direction; the old way (from the room's centre to the window) only when the panes give none.
+	RE::NiPoint3 CentreOutward(const Window& a_w)
 	{
 		RE::NiPoint3 out{ a_w.center.x - g_roomCenter.x, a_w.center.y - g_roomCenter.y, 0 };
 		const float  l = out.Length();
 		return l < 1.0f ? RE::NiPoint3{} : out / l;
+	}
+
+	RE::NiPoint3 Outward(const Window& a_w)
+	{
+		return a_w.outward.SqrLength() > 0.25f ? a_w.outward : CentreOutward(a_w);
 	}
 
 	// world positions of a shape's vertices (empty when the game keeps no copy of them)
@@ -555,6 +660,14 @@ namespace
 			std::memcpy(&p.z, v + 8, 4);
 			a_out.push_back(w * p);
 		}
+	}
+
+	std::string ModelPath(RE::TESObjectREFR* a_ref)
+	{
+		auto*       base = a_ref ? a_ref->GetBaseObject() : nullptr;
+		auto*       model = base ? base->As<RE::TESModel>() : nullptr;
+		const char* path = model ? model->GetModel() : nullptr;
+		return path ? path : "";
 	}
 
 	bool IsShaft(RE::TESObjectREFR* a_ref)
@@ -589,6 +702,9 @@ namespace
 		if (pts.size() < 2) {
 			logger::info("  light shaft {:08X} [{}] ({}): no vertex data, not turned", a_ref->GetFormID(), model ? model->GetModel() : "",
 				file ? file->GetFilename() : "");
+			g_shaftsLeft.push_back(std::format("{:08X} [{}] ({}) at ({:.0f}, {:.0f}, {:.0f}): no vertex data", a_ref->GetFormID(),
+				model ? model->GetModel() : "", file ? file->GetFilename() : "", root->world.translate.x, root->world.translate.y,
+				root->world.translate.z));
 			return;
 		}
 		// long axis: the two points furthest apart (from one end to the other)
@@ -616,6 +732,8 @@ namespace
 		const float  len = axis.Length();
 		if (len < 10.0f || len > 3000.0f) {
 			logger::info("  light shaft {:08X}: measured length {:.0f}, not turned", a_ref->GetFormID(), len);
+			g_shaftsLeft.push_back(std::format("{:08X} [{}] ({}) top ({:.0f}, {:.0f}, {:.0f}): measured length {:.0f}", a_ref->GetFormID(),
+				model ? model->GetModel() : "", file ? file->GetFilename() : "", a.x, a.y, a.z, len));
 			return;
 		}
 		axis = axis / len;
@@ -662,9 +780,13 @@ namespace
 	// the room's shafts as they were placed (turned back); with a_all also their beams gone and shown again
 	void RestoreShafts(bool a_all = false)
 	{
+		if (a_all) {
+			for (auto& g : g_shaftGroups) {
+				RemoveBeam(g.beam);
+			}
+		}
 		for (auto& sh : g_shafts) {
 			if (a_all) {
-				RemoveBeam(sh.beam);
 				if (sh.hidden && sh.root) {
 					sh.root->SetAppCulled(false);
 					sh.hidden = false;
@@ -679,12 +801,17 @@ namespace
 		}
 	}
 
-	void TurnShafts(const RE::NiPoint3& a_travel)
+	RE::NiPoint3 BeamTravel(const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun);
+
+	// (12) a_toSun: towards the sun. Each shaft points the way our beams go (BeamTravel), not straight along the sunlight:
+	// at 8 h that is 26 degrees down and the turned Lux shafts lay through the floor.
+	void TurnShafts(const RE::NiPoint3& a_toSun)
 	{
 		for (auto& sh : g_shafts) {
 			if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
 				continue;  // its 3D was replaced or unloaded
 			}
+			const RE::NiPoint3 a_travel = BeamTravel(sh.start, a_toSun);
 			if (sh.turned && sh.lastTravel.Dot(a_travel) > 0.99996f) {
 				continue;  // the sun has moved less than half a degree: leave it as it is
 			}
@@ -891,8 +1018,8 @@ namespace
 	// a beam from a_top along the sunlight to where it lands; hidden when it should not show
 	std::uint32_t g_beamLogs = 0;  // beam lines written to the log (capped)
 
-	void PlaceBeam(Beam& a_b, const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun, bool a_want, RE::NiNode* a_root,
-		RE::TESObjectCELL* a_cell, [[maybe_unused]] float a_fallbackZ, const std::string& a_what)
+	// the way a beam (and, 12, a turned shaft) from a_top goes for the sun at a_toSun
+	RE::NiPoint3 BeamTravel(const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun)
 	{
 		// along the sunlight sideways, but at least fBeamSteepness degrees down, so it comes down into the room
 		RE::NiPoint3 travel = -a_toSun;
@@ -914,6 +1041,13 @@ namespace
 				travel = RE::NiPoint3{ 0, 0, -1 };
 			}
 		}
+		return travel;
+	}
+
+	void PlaceBeam(Beam& a_b, const RE::NiPoint3& a_top, const RE::NiPoint3& a_toSun, bool a_want, RE::NiNode* a_root,
+		RE::TESObjectCELL* a_cell, [[maybe_unused]] float a_fallbackZ, const std::string& a_what)
+	{
+		const RE::NiPoint3 travel = BeamTravel(a_top, a_toSun);
 		if (!a_want || travel.z > -0.05f || !LoadBeamModel()) {
 			if (a_b.mesh) {
 				a_b.mesh->SetAppCulled(true);
@@ -996,21 +1130,27 @@ namespace
 		} count{ shown, lastShown, g_shafts.size() };
 		RE::NiPoint3 flatSun{ a_toSun.x, a_toSun.y, 0 };
 		flatSun.Unitize();
-		for (auto& sh : g_shafts) {
-			if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
-				continue;
-			}
-			const bool sunny = a_sunUp && g_haveCompass && a_strength > 0.15f;
+		const bool sunny = a_sunUp && g_haveCompass && a_strength > 0.15f;
+		// (12) one beam per group of shafts
+		for (auto& g : g_shaftGroups) {
 			// (9) its own window decides: the sun comes through it only when the window faces the sun
-			const float facing = sh.window >= 0 ? Outward(g_windows[sh.window]).Dot(flatSun) : -1.0f;
+			const float facing = g.window >= 0 ? Outward(g_windows[g.window]).Dot(flatSun) : -1.0f;
 			const bool  want = sunny && g_set.beams && facing >= 0.15f;
-			const bool  shady = sunny && sh.window >= 0 && facing < 0.15f;
-			PlaceBeam(sh.beam, sh.start, a_toSun, want, a_root, a_cell, a_feetZ, std::format("room shaft {:08X}", sh.ref ? sh.ref->GetFormID() : 0));
-			const bool hide = sh.beam.Showing() || shady;
-			shown += hide ? 1 : 0;
-			if (hide != sh.hidden) {
-				sh.root->SetAppCulled(hide);
-				sh.hidden = hide;
+			const bool  shady = sunny && g.window >= 0 && facing < 0.15f;
+			const auto* first = g.members.empty() ? nullptr : &g_shafts[g.members.front()];
+			PlaceBeam(g.beam, g.start, a_toSun, want, a_root, a_cell, a_feetZ,
+				std::format("room shafts {:08X} (+{} more)", first && first->ref ? first->ref->GetFormID() : 0, g.members.empty() ? 0 : g.members.size() - 1));
+			const bool hide = g.beam.Showing() || shady;
+			for (const auto m : g.members) {
+				auto& sh = g_shafts[m];
+				if (!sh.root || !sh.root->parent || sh.ref->Get3D() != sh.root.get()) {
+					continue;
+				}
+				shown += hide ? 1 : 0;
+				if (hide != sh.hidden) {
+					sh.root->SetAppCulled(hide);
+					sh.hidden = hide;
+				}
 			}
 		}
 	}
@@ -1108,10 +1248,15 @@ namespace
 			if (!mp.geo || !mp.geo->parent) {
 				continue;
 			}
-			// just outside the window, so the window panel hides it from inside the room
-			RE::NiPoint3 out{ mp.geo->worldBound.center.x - g_roomCenter.x, mp.geo->worldBound.center.y - g_roomCenter.y, 0 };
-			if (out.Length() < 1.0f) {
-				continue;
+			// just outside the window, so the window panel hides it from inside the room. (12) Its window's outward side
+			// (from the panes): the room-centre direction ran mostly along the wall for side windows, so the caster sat
+			// almost in the pane's own plane.
+			RE::NiPoint3 out = mp.window < g_windows.size() ? Outward(g_windows[mp.window]) : RE::NiPoint3{};
+			if (out.Length() < 0.5f) {
+				out = { mp.geo->worldBound.center.x - g_roomCenter.x, mp.geo->worldBound.center.y - g_roomCenter.y, 0 };
+				if (out.Length() < 1.0f) {
+					continue;
+				}
 			}
 			out.Unitize();
 			const RE::NiPoint3 offset = out * 3.0f;
@@ -1132,7 +1277,7 @@ namespace
 		g_alphaTemplate.reset();
 		g_windows.clear();
 		RestoreShafts(true);
-		g_shafts.clear();
+		ClearShafts();
 		// the cell's object list is held only while the list is copied
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
 		a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
@@ -1192,6 +1337,44 @@ namespace
 			return false;
 		}
 		g_roomCenter = sum / static_cast<float>(with3D);
+		// (12) each window's outward side: its panes' wall direction, turned to the side away from the room centre.
+		// When a window sits about level with the centre along its own wall (the centre cannot tell the sides apart),
+		// the room's own light shafts near it decide: they point into the room.
+		for (auto& w : g_windows) {
+			const RE::NiPoint3 toW = CentreOutward(w);
+			RE::NiPoint3       sumN;
+			float              wsum = 0;
+			for (auto [n, wt] : w.normals) {
+				if (n.Dot(toW) < 0.0f) {
+					n = -n;
+				}
+				sumN += n * wt;
+				wsum += wt;
+			}
+			w.outward = {};
+			if (wsum > 0.0f && sumN.Length() > 0.5f * wsum) {
+				RE::NiPoint3 o = sumN / sumN.Length();
+				w.outwardFrom = std::format("panes ({} of {})", w.normals.size(), w.pieces.size());
+				if (std::abs(o.Dot(toW)) < 0.25f) {
+					RE::NiPoint3 in;
+					for (const auto& sh : g_shafts) {
+						if (sh.top.GetDistance(w.center) < w.size + 400.0f) {
+							in += RE::NiPoint3{ sh.axis.x, sh.axis.y, 0 };
+						}
+					}
+					if (in.Length() > 0.1f) {
+						if (o.Dot(in) > 0.0f) {
+							o = -o;
+						}
+						w.outwardFrom += ", side from the room's shafts";
+					}
+				}
+				w.outward = o;
+			} else {
+				w.outward = toW;
+				w.outwardFrom = "room centre (panes give no wall direction)";
+			}
+		}
 		if (g_set.patternShadows) {
 			MakeCasters();
 		}
@@ -1212,6 +1395,8 @@ namespace
 				++left;
 				logger::info("  light shaft {:08X} at ({:.0f}, {:.0f}, {:.0f}): no window within {:.0f}, left as placed", a_sh.ref ? a_sh.ref->GetFormID() : 0,
 					a_sh.top.x, a_sh.top.y, a_sh.top.z, kShaftWindowReach);
+				g_shaftsLeft.push_back(std::format("{:08X} {} top ({:.0f}, {:.0f}, {:.0f}): no window within {:.0f}", a_sh.ref ? a_sh.ref->GetFormID() : 0,
+					a_sh.ref ? ModelPath(a_sh.ref.get()) : std::string(), a_sh.top.x, a_sh.top.y, a_sh.top.z, kShaftWindowReach));
 				return true;
 			});
 			if (left) {
@@ -1239,6 +1424,41 @@ namespace
 				logger::info("  light shaft {:08X}: window {} ({:.0f} away), beam starts at ({:.0f}, {:.0f}, {:.0f}), {:.0f} out from its top",
 					sh.ref ? sh.ref->GetFormID() : 0, sh.window, best, sh.start.x, sh.start.y, sh.start.z, push > 0.0f ? push : 0.0f);
 			}
+		}
+		// (12) groups: shafts of the same window whose starts are within kGroupReach (flat) of the group's first one
+		for (std::size_t i = 0; i < g_shafts.size(); ++i) {
+			auto& sh = g_shafts[i];
+			int   into = -1;
+			for (std::size_t k = 0; k < g_shaftGroups.size(); ++k) {
+				const auto& g = g_shaftGroups[k];
+				const float dx = g.seed.x - sh.start.x, dy = g.seed.y - sh.start.y;
+				if (g.window == sh.window && dx * dx + dy * dy <= kGroupReach * kGroupReach) {
+					into = static_cast<int>(k);
+					break;
+				}
+			}
+			if (into < 0) {
+				ShaftGroup g;
+				g.window = sh.window;
+				g.seed = sh.start;
+				g_shaftGroups.push_back(std::move(g));
+				into = static_cast<int>(g_shaftGroups.size() - 1);
+			}
+			g_shaftGroups[into].members.push_back(i);
+			sh.group = into;
+		}
+		for (auto& g : g_shaftGroups) {
+			RE::NiPoint3 mid;
+			float        top = -FLT_MAX;
+			for (const auto m : g.members) {
+				mid += g_shafts[m].start;
+				top = std::max(top, g_shafts[m].start.z);
+			}
+			mid = mid / static_cast<float>(g.members.size());
+			g.start = { mid.x, mid.y, top };
+		}
+		if (!g_shafts.empty()) {
+			logger::info("  light shafts: {} in {} groups (one beam per group)", g_shafts.size(), g_shaftGroups.size());
 		}
 		logger::info("{:08X} '{}': {} windows, {} light shafts ({} objects with 3D, {} errors); {} building pieces made two-sided",
 			a_cell->GetFormID(), a_cell->GetFullName() ? a_cell->GetFullName() : "", g_windows.size(), g_shafts.size(), with3D, errors, g_twoSided);
@@ -1373,7 +1593,9 @@ namespace
 			p.fov = std::clamp(2.0f * std::atan(std::max(a_w.size, 20.0f) * g_set.beamScale / g_set.distance), 3.0f * kPi / 180.0f, 2.0f);
 			p.falloff = 1.0f;
 			p.nearDistance = 5.0f;  // the game's default near distance
-			p.depthBias = 0.0f;
+			// (12) the game's own shadow depth bias for placed lights (1.0 when the ref has no light data: SkyrimSE.exe
+			// 1.6.1170, 0x140167430 / constant at 0x141ad2870). 0 made the lit floor shadow itself (acne pattern).
+			p.depthBias = 1.0f;
 			p.sceneGraphIndex = 0;
 			auto* ssn = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
 			logger::info("adding a light for a window at ({:.0f}, {:.0f}, {:.0f})", a_w.center.x, a_w.center.y, a_w.center.z);
@@ -1444,7 +1666,7 @@ namespace
 				RestoreShafts(true);
 				RemoveCasters();
 				g_maskPieces.clear();
-				g_shafts.clear();
+				ClearShafts();
 				g_windows.clear();
 				g_cell = nullptr;
 			}
@@ -1461,7 +1683,7 @@ namespace
 			RestoreShafts(true);
 			RemoveCasters();
 			g_maskPieces.clear();
-			g_shafts.clear();
+			ClearShafts();
 			logger::info("in interior {:08X}", cell->GetFormID());
 			g_cell = cell;
 			g_scanTries = 0;
@@ -1485,7 +1707,7 @@ namespace
 		std::vector<std::pair<float, std::size_t>> pick;
 		const bool sunUp = SunNow(toSun, strength);
 		if (sunUp && g_set.turnShafts && g_haveCompass) {
-			TurnShafts(-toSun);
+			TurnShafts(toSun);
 		} else {
 			RestoreShafts();
 		}
@@ -1496,18 +1718,20 @@ namespace
 			for (std::size_t i = 0; i < g_windows.size(); ++i) {
 				const auto& w = g_windows[i];
 				const float d = w.center.GetDistance(me);
-				if (d > g_set.nearestWindow) {
+				// (12) a window lit now keeps its light until another sunny window is clearly nearer: picked again every
+				// half second by distance alone, a few steps swapped the windows and the light went out and came back
+				const bool litNow = std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.window == i; });
+				if (d > g_set.nearestWindow * (litNow ? 1.1f : 1.0f)) {
 					continue;
 				}
-				RE::NiPoint3 out{ w.center.x - g_roomCenter.x, w.center.y - g_roomCenter.y, 0 };
-				if (out.Length() < 1.0f) {
+				const RE::NiPoint3 out = Outward(w);
+				if (out.SqrLength() < 0.25f) {
 					continue;
 				}
-				out.Unitize();
-				if (out.Dot(flatSun) < 0.15f) {
+				if (out.Dot(flatSun) < (litNow ? 0.10f : 0.15f)) {
 					continue;  // the sun is on the other side of the building
 				}
-				pick.push_back({ d, i });
+				pick.push_back({ litNow ? d - std::max(250.0f, d * 0.25f) : d, i });
 			}
 			std::sort(pick.begin(), pick.end());
 			if (pick.size() > static_cast<std::size_t>(g_set.maxWindows)) {
@@ -1804,8 +2028,8 @@ namespace
 				continue;
 			}
 			const auto& w = g_windows[l.window];
-			RE::NiPoint3 out{ w.center.x - g_roomCenter.x, w.center.y - g_roomCenter.y, 0 };
-			if (out.Length() < 1.0f) {
+			RE::NiPoint3 out = Outward(w);  // (12) the window's own outward side
+			if (out.Length() < 0.5f) {
 				out = { 0, 1, 0 };
 			}
 			out.Unitize();
@@ -1866,7 +2090,21 @@ namespace
 		auto dist = [&](const RE::NiPointer<RE::BSShadowLight>& a) {
 			return (a && a->light) ? a->light->world.translate.GetSquaredDistance(cam) : FLT_MAX;
 		};
-		std::stable_sort(others.begin(), others.end(), [&](const auto& a, const auto& b) { return dist(a) < dist(b); });
+		// (12) the lights that had a slot keep it until another is much nearer (0.6 of the distance): sorted nearest-first
+		// every frame, the Lux lights that missed out changed as the camera moved, so Lux's lights blinked
+		static std::set<const RE::BSShadowLight*> slotted;
+		auto rank = [&](const RE::NiPointer<RE::BSShadowLight>& a) {
+			const float d = dist(a);
+			return slotted.contains(a.get()) ? d * 0.36f : d;
+		};
+		std::stable_sort(others.begin(), others.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+		{
+			const std::size_t freeSlots = mine.size() < 4 ? 4 - mine.size() : 0;
+			slotted.clear();
+			for (std::size_t k = 0; k < others.size() && k < freeSlots; ++k) {
+				slotted.insert(others[k].get());
+			}
+		}
 		bool changed = false;
 		std::size_t i = 0;
 		for (auto* list : { &mine, &others }) {
@@ -1908,8 +2146,8 @@ namespace
 				for (auto& l : g_lit) {
 					SetBeamGlow(l.beam.mesh.get());
 				}
-				for (auto& sh : g_shafts) {
-					SetBeamGlow(sh.beam.mesh.get());
+				for (auto& g : g_shaftGroups) {
+					SetBeamGlow(g.beam.mesh.get());
 				}
 			}
 			if (now >= next) {
@@ -2068,7 +2306,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 11 room report\n";
+		o << "SunThroughWindows 12 room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -2238,13 +2476,12 @@ namespace
 		o << "room centre " << P3(g_roomCenter) << "\n";
 		for (std::size_t i = 0; i < g_windows.size(); ++i) {
 			const auto& w = g_windows[i];
-			RE::NiPoint3 out{ w.center.x - g_roomCenter.x, w.center.y - g_roomCenter.y, 0 };
-			out.Unitize();
+			const RE::NiPoint3 out = Outward(w);
 			RE::NiPoint3 flat{ toSun.x, toSun.y, 0 };
 			flat.Unitize();
 			const bool lit = std::any_of(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.window == i; });
-			o << std::format("window {} at {} size {:.0f} outward {} sun-facing {:.2f} distance {:.0f} lit {}\n", i, P3(w.center), w.size, P3(out),
-				out.Dot(flat), w.center.GetDistance(player->GetPosition()), lit);
+			o << std::format("window {} at {} size {:.0f} outward {} (from {}; room centre says {}) sun-facing {:.2f} distance {:.0f} lit {}\n", i,
+				P3(w.center), w.size, P3(out), w.outwardFrom, P3(CentreOutward(w)), out.Dot(flat), w.center.GetDistance(player->GetPosition()), lit);
 			for (const auto& pc : w.pieces) o << "  piece " << pc << "\n";
 		}
 		o << "\n== MY LIGHTS ==\n";
@@ -2286,6 +2523,32 @@ namespace
 				o << " window " << sh.window << " beam start " << P3(sh.start) << " " << f;
 			} else {
 				o << " no window";
+			}
+			o << " group " << sh.group << "\n";
+		}
+		o << "\n== LIGHT SHAFT GROUPS (one beam of ours each) ==\n";
+		for (std::size_t k = 0; k < g_shaftGroups.size(); ++k) {
+			const auto& g = g_shaftGroups[k];
+			o << std::format("group {} window {} shafts {} beam start {} beam {} reach {:.0f} length {:.0f}", k, g.window, g.members.size(), P3(g.start),
+				g.beam.Showing() ? "showing" : (g.beam.mesh ? "hidden" : "none"), g.beam.reach, g.beam.length);
+			if (g.beam.mesh) {
+				o << " travel " << P3(g.beam.travel);
+			}
+			o << "\n";
+		}
+		o << "\n== LIGHT SHAFTS LEFT AS PLACED (not turned, no beam of ours: they never move) ==\n";
+		if (g_shaftsLeft.empty()) {
+			o << "none\n";
+		}
+		for (const auto& s : g_shaftsLeft) {
+			o << s << "\n";
+		}
+		o << "\n== MY WINDOW BEAMS ==\n";
+		for (const auto& l : g_lit) {
+			o << std::format("window {} beam {} reach {:.0f} length {:.0f}", l.window, l.beam.Showing() ? "showing" : (l.beam.mesh ? "hidden" : "none"),
+				l.beam.reach, l.beam.length);
+			if (l.beam.mesh) {
+				o << " travel " << P3(l.beam.travel);
 			}
 			o << "\n";
 		}
@@ -2467,7 +2730,7 @@ namespace
 			RemoveCasters();
 			g_maskPieces.clear();
 			g_alphaTemplate.reset();
-			g_shafts.clear();  // the 3D is about to go: nothing to put back
+			ClearShafts();  // the 3D is about to go: nothing to put back
 			g_windows.clear();
 			g_cell = nullptr;
 			break;
@@ -2484,7 +2747,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 11 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows 12 loading; game runtime {}", REL::Module::get().version().string());
 	LoadSettings();
 	if (!InstallMainUpdateHook()) {
 		return true;
