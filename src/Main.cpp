@@ -14,7 +14,12 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 14
+// SunThroughWindows 15
+// 15 (Nexus): Lamplighter (Tesfantom, Nexus 198592). Its "second shadow batch" ([ShadowSlots] bSecondShadowBatch,
+//     iSecondBatchSize 0-4 in Lamplighter.ini) raises the game's shadow-casting lights from 4 to up to 8; its
+//     Lamplighter.dll refers to the same renderer function (AE id 107137). When Lamplighter.dll is loaded with that
+//     batch on, the slots counted here are 4 + iSecondBatchSize, so up to that many windows get a shadow light.
+//     Its [ObjectLights] bExtraLights also lifts the per-mesh light limit the extra (no shadow) windows need.
 // 14 (Nexus): the Dawnguard eclipse (DLC1Eclipse, Dawnguard.esm 0x006AEC, the weather a Bloodcursed arrow at the sun
 //     brings). Read from Dawnguard.esm: its DATA flags are 0x32 (cloudy + aurora), so it was dimmed to the "Cloudy"
 //     share, and the window light kept the mod's own sun colour. Its sun still shines, so it now counts as clear,
@@ -275,7 +280,7 @@ namespace
 			return std::string(w.begin(), w.end());
 		};
 		g_set.enabled = GetPrivateProfileIntW(L"General", L"bEnabled", 1, kIniPath) != 0;
-		g_set.maxWindows = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"General", L"iMaxWindows", 2, kIniPath)), 0, 4);
+		g_set.maxWindows = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"General", L"iMaxWindows", 2, kIniPath)), 0, 8);  // (15) 8 with Lamplighter: used as min(this, ShadowSlots())
 		g_set.extraWindows = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"General", L"iExtraWindows", 0, kIniPath)), 0, 24);
 		g_set.strength = f(L"fStrength", g_set.strength);
 		g_set.beamScale = std::clamp(f(L"fBeamScale", g_set.beamScale), 0.3f, 4.0f);
@@ -1490,6 +1495,28 @@ namespace
 
 	RE::NiColor g_sunColor{ 1.0f, 0.9f, 0.75f };
 
+	// (15) how many shadow-casting lights the game draws: 4, or 4 + Lamplighter's second batch
+	int ShadowSlots()
+	{
+		static int slots = -1;
+		if (slots >= 0) {
+			return slots;
+		}
+		slots = 4;
+		if (HMODULE lamp = GetModuleHandleW(L"Lamplighter.dll")) {
+			wchar_t path[MAX_PATH]{};
+			GetModuleFileNameW(lamp, path, MAX_PATH - 1);
+			const auto ini = (std::filesystem::path(path).parent_path() / L"Lamplighter.ini").wstring();
+			const bool on = GetPrivateProfileIntW(L"ShadowSlots", L"bSecondShadowBatch", 1, ini.c_str()) != 0;
+			const int  extra = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"ShadowSlots", L"iSecondBatchSize", 4, ini.c_str())), 0, 4);
+			if (on) {
+				slots = 4 + extra;
+			}
+			logger::info("Lamplighter.dll is loaded: second shadow batch {}, {} extra; the game draws {} shadow-casting lights", on ? "on" : "off", extra, slots);
+		}
+		return slots;
+	}
+
 	// (14) the Dawnguard eclipse weather (DLC1Eclipse): flagged cloudy in Dawnguard.esm, but its sun shines
 	bool IsEclipse(const RE::TESWeather* a_w)
 	{
@@ -1875,8 +1902,9 @@ namespace
 				pick.push_back({ litNow ? d - std::max(250.0f, d * 0.25f) : d, i });
 			}
 			std::sort(pick.begin(), pick.end());
-			if (pick.size() > static_cast<std::size_t>(g_set.maxWindows + g_set.extraWindows)) {
-				pick.resize(g_set.maxWindows + g_set.extraWindows);
+			const int shadowWindows = std::min(g_set.maxWindows, ShadowSlots());  // (15)
+			if (pick.size() > static_cast<std::size_t>(shadowWindows + g_set.extraWindows)) {
+				pick.resize(shadowWindows + g_set.extraWindows);
 			}
 		}
 		// lights on windows no longer picked go
@@ -1897,7 +1925,7 @@ namespace
 		// (13) the nearest iMaxWindows windows get the shadow lights; the next iExtraWindows a plain light
 		for (std::size_t k = 0; k < pick.size(); ++k) {
 			const std::size_t i = pick[k].second;
-			const bool        shadow = k < static_cast<std::size_t>(g_set.maxWindows);
+			const bool        shadow = k < static_cast<std::size_t>(std::min(g_set.maxWindows, ShadowSlots()));
 			auto it = std::find_if(g_lit.begin(), g_lit.end(), [&](const Lit& l) { return l.window == i; });
 			if (it == g_lit.end()) {
 				g_lit.push_back({ i, nullptr, nullptr });
@@ -2254,7 +2282,8 @@ namespace
 		};
 		std::stable_sort(others.begin(), others.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
 		{
-			const std::size_t freeSlots = mine.size() < 4 ? 4 - mine.size() : 0;
+			const std::size_t all = static_cast<std::size_t>(ShadowSlots());
+			const std::size_t freeSlots = mine.size() < all ? all - mine.size() : 0;
 			slotted.clear();
 			for (std::size_t k = 0; k < others.size() && k < freeSlots; ++k) {
 				slotted.insert(others[k].get());
@@ -2274,8 +2303,8 @@ namespace
 		static std::size_t lastOthers = SIZE_MAX;
 		if (changed && g_set.logWindows && others.size() != lastOthers) {
 			lastOthers = others.size();
-			logger::info("shadow lights: {} of ours put first, {} others after them (nearest first); the game draws 4",
-				mine.size(), others.size());
+			logger::info("shadow lights: {} of ours put first, {} others after them (nearest first); the game draws {}",
+				mine.size(), others.size(), ShadowSlots());
 		}
 	}
 
@@ -2780,14 +2809,15 @@ namespace
 		if (Checkbox("Sunlight through windows", &g_set.enabled)) {
 			WriteIni(L"bEnabled", g_set.enabled ? L"1" : L"0");
 		}
-		if (SliderInt("Windows lit at once", &g_set.maxWindows, 1, 4)) {
+		if (SliderInt("Windows lit at once", &g_set.maxWindows, 1, ShadowSlots())) {
 			WriteIni(L"iMaxWindows", std::to_wstring(g_set.maxWindows));
 		}
-		TextDisabled("The game draws at most 4 shadow-casting lights in all; ELFX and torches use some of them.");
+		TextDisabled(ShadowSlots() > 4 ? "With Lamplighter's second shadow batch the game draws up to 8 shadow-casting lights; torches use some of them." :
+		                                 "The game draws at most 4 shadow-casting lights in all (8 with Lamplighter); ELFX and torches use some of them.");
 		if (SliderInt("Extra sunny windows (no shadow)", &g_set.extraWindows, 0, 24)) {
 			WriteIni(L"iExtraWindows", std::to_wstring(g_set.extraWindows));
 		}
-		TextDisabled("More windows get a light beam and a soft sunlight without the window shadow. Needs Native Mesh Light Flicker Fix or Light Limit Fix: without one, walls and floors can flicker.");
+		TextDisabled("More windows get a light beam and a soft sunlight without the window shadow. Needs Lamplighter, Native Mesh Light Flicker Fix or Light Limit Fix: without one, walls and floors can flicker.");
 		if (SliderFloat("Brightness", &g_set.strength, 0.2f, 4.0f, "%.2f")) {
 			WriteIni(L"fStrength", F(g_set.strength));
 		}

@@ -1,3 +1,3 @@
-Version 14:
-- The Dawnguard eclipse (DLC1Eclipse, the weather a Bloodcursed arrow at the sun brings) now lights the windows. Dawnguard.esm flags it as a cloudy weather, so it was dimmed like an overcast day, and the window light kept this mod's own sun colour. Its sun still shines, so it now counts as clear, and the window light takes the eclipse's own sunlight colour.
-- New option "Sun colour from the weather" (F1 menu, Weather; bSunColorFromWeather in the INI, off by default): every weather's own sunlight colour for the time of day, blended while the weather changes.
+Version 15:
+- Works with Lamplighter (Nexus 198592): with its second shadow batch on, the game draws up to 8 shadow-casting lights instead of 4, and "Windows lit at once" in the F1 menu now goes up to 8 when Lamplighter is installed (4 + its iSecondBatchSize).
+- Lamplighter also lifts the per-mesh light limit, so the "Extra sunny windows (no shadow)" slider works with it too. Note: Lamplighter turns itself off when Native Mesh Light Flicker Fix is installed; use one or the other.
