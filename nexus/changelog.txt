@@ -1,3 +1,4 @@
-Version 15:
-- Works with Lamplighter (Nexus 198592): with its second shadow batch on, the game draws up to 8 shadow-casting lights instead of 4, and "Windows lit at once" in the F1 menu now goes up to 8 when Lamplighter is installed (4 + its iSecondBatchSize).
-- Lamplighter also lifts the per-mesh light limit, so the "Extra sunny windows (no shadow)" slider works with it too. Note: Lamplighter turns itself off when Native Mesh Light Flicker Fix is installed; use one or the other.
+Version 16:
+- Fix: light beams in odd places (Sleeping Giant Inn and other rooms with Lux). Lux places many of its light shafts with their top outside the wall, and the beam for those started outside the building: some got no beam at all (the turned Lux shafts stayed in view), others went straight down outside the wall. The beam now always starts at the window.
+- Fix: sunlit beams at the end windows of long halls were turned straight down. Whether the sunlight heads into the room is now decided by the window's own inner side, not by the middle of the room.
+- The version in the log and the room reports now matches the mod's real version (it said 12 since version 12).

@@ -14,7 +14,13 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 15
+// SunThroughWindows 16
+// 16 (Nexus, Kulharin, Sleeping Giant at 17:00, beams in odd places): Lux places most of the inn's light shafts with
+//     their top outside the wall (230 units out at the lower windows). Our beam for such a group started there: its
+//     ray met nothing (no beam, the turned Lux shafts stayed), or, with the room-centre test below, went straight down
+//     outside the wall. The beam now starts on the window's wall from either side, and "is the sunlight heading into
+//     the room" uses the nearest window's own inward side instead of the room centre (in the long hall the end windows'
+//     sunlit beams were turned straight down). Also: the version in the log and room reports now comes from VERSION.
 // 15 (Nexus): Lamplighter (Tesfantom, Nexus 198592). Its "second shadow batch" ([ShadowSlots] bSecondShadowBatch,
 //     iSecondBatchSize 0-4 in Lamplighter.ini) raises the game's shadow-casting lights from 4 to up to 8; its
 //     Lamplighter.dll refers to the same renderer function (AE id 107137). When Lamplighter.dll is loaded with that
@@ -195,7 +201,7 @@
 #include "SKSEMenuFramework.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 12, 0, 0, 0 },
+	.Version = REL::Version{ STW_VERSION, 0, 0, 0 },
 	.Name = "SunThroughWindows"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -1058,8 +1064,21 @@ namespace
 		// an opening where the sunlight would head out of the room again (roof slats on the slope away from the sun:
 		// the light goes straight into the outer wall or out over it, so its ray meets nothing) gets a beam straight
 		// down into the room instead, like the hand-placed rays of other mods
+		// (16) inward is the nearest window's own inward side (its pane's wall), not towards the room centre: in a long
+		// hall (Sleeping Giant) the room centre is along the wall from the end windows, and their sunlit beams were
+		// turned straight down
 		{
 			RE::NiPoint3 inward{ g_roomCenter.x - a_top.x, g_roomCenter.y - a_top.y, 0 };
+			float        best = 400.0f;  // only a window this near counts as the opening's own
+			for (const auto& w : g_windows) {
+				if (const float d = w.center.GetDistance(a_top); d < best) {
+					const auto out = Outward(w);
+					if (out.SqrLength() > 0.25f) {
+						best = d;
+						inward = -out;
+					}
+				}
+			}
 			if (inward.x * travel.x + inward.y * travel.y < 0.0f) {
 				travel = RE::NiPoint3{ 0, 0, -1 };
 			}
@@ -1440,10 +1459,11 @@ namespace
 			if (sh.window >= 0) {
 				const auto& w = g_windows[sh.window];
 				const auto  out = Outward(w);
+				// (16) onto the window's wall from either side: Lux places most shaft tops outside the wall (Sleeping
+				// Giant: 230 units out), and a beam from there started outside the inn (no ray hit, or straight down
+				// outside the wall)
 				const float push = (w.center - sh.top).Dot(out);
-				if (push > 0.0f) {
-					sh.start = sh.top + out * push;
-				}
+				sh.start = sh.top + out * push;
 				logger::info("  light shaft {:08X}: window {} ({:.0f} away), beam starts at ({:.0f}, {:.0f}, {:.0f}), {:.0f} out from its top",
 					sh.ref ? sh.ref->GetFormID() : 0, sh.window, best, sh.start.x, sh.start.y, sh.start.z, push > 0.0f ? push : 0.0f);
 			}
@@ -2490,7 +2510,7 @@ namespace
 			return "Could not write " + path.string();
 		}
 
-		o << "SunThroughWindows 12 room report\n";
+		o << "SunThroughWindows " << STW_VERSION << " room report\n";
 		o << "game " << REL::Module::get().version().string() << "\n\n";
 
 		o << "== SETTINGS ==\n";
@@ -2940,7 +2960,7 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	logger::info("SunThroughWindows 12 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("SunThroughWindows {} loading; game runtime {}", STW_VERSION, REL::Module::get().version().string());
 	LoadSettings();
 	if (!InstallMainUpdateHook()) {
 		return true;

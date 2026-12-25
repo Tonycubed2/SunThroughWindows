@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(SunThroughWindows VERSION 12.0.0 LANGUAGES CXX)
+# (16) the version comes from the VERSION file (one number), so the DLL, its log and its room reports always agree
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" STW_VERSION)
+string(STRIP "${STW_VERSION}" STW_VERSION)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+project(SunThroughWindows VERSION ${STW_VERSION}.0.0 LANGUAGES CXX)
 
 if("${PROJECT_SOURCE_DIR}" STREQUAL "${PROJECT_BINARY_DIR}")
 	message(FATAL_ERROR "in-source builds are not allowed")
@@ -43,6 +47,7 @@ target_compile_definitions(${PROJECT_NAME}
 		_UNICODE
 		NOMINMAX
 		WIN32_LEAN_AND_MEAN
+		STW_VERSION=${STW_VERSION}
 )
 
 target_compile_options(${PROJECT_NAME}
