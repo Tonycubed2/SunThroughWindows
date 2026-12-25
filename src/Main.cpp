@@ -14,7 +14,13 @@
 // Built with CommonLibSSE NG (GPL-3.0-or-later WITH Modding Exception AND GPL-3.0 Linking Exception) and MinHook
 // (BSD 2-Clause). Source: https://github.com/Tonycubed2/SunThroughWindows
 //
-// SunThroughWindows 13
+// SunThroughWindows 14
+// 14 (Nexus): the Dawnguard eclipse (DLC1Eclipse, Dawnguard.esm 0x006AEC, the weather a Bloodcursed arrow at the sun
+//     brings). Read from Dawnguard.esm: its DATA flags are 0x32 (cloudy + aurora), so it was dimmed to the "Cloudy"
+//     share, and the window light kept the mod's own sun colour. Its sun still shines, so it now counts as clear,
+//     and the window light takes the eclipse's own Sunlight colour (NAM0: day 157,126,104, sunrise 104,119,130,
+//     sunset 158,123,86). New option bSunColorFromWeather (F1: "Sun colour from the weather", off by default): every
+//     weather's own Sunlight colour for the time of day, blended while the weather changes.
 // 13 (Nexus): more sunny windows. The 4 shadow-light slots are the game's (the renderer gives a shadow map only to
 //     the first 4 shadow lights, ids 107137 and 52729), so more shadowed windows are not possible. Mods like Native
 //     Mesh Light Flicker Fix raise the other limit, the plain lights one mesh can take. iExtraWindows (F1: "Extra sunny
@@ -210,6 +216,7 @@ namespace
 		float       mergeDistance = 120.0f;   // window pieces closer than this are one window
 		float       northDegrees = 0.0f;      // turn the interior's compass (all interiors)
 		float       red = 1.0f, green = 0.9f, blue = 0.75f;
+		bool        weatherColor = false;  // (14) the window light takes the current weather's Sunlight colour
 		float       cloudy = 0.35f, rainy = 0.0f, snowy = 0.0f;  // (10) share of the sunlight in that weather
 		bool        lightning = true;      // (11) flashes through the windows when thunder is heard
 		float       lightningStrength = 3.0f;
@@ -283,6 +290,7 @@ namespace
 		g_set.red = f(L"fRed", g_set.red);
 		g_set.green = f(L"fGreen", g_set.green);
 		g_set.blue = f(L"fBlue", g_set.blue);
+		g_set.weatherColor = GetPrivateProfileIntW(L"General", L"bSunColorFromWeather", 0, kIniPath) != 0;
 		g_set.cloudy = std::clamp(f(L"fCloudySun", g_set.cloudy), 0.0f, 1.0f);
 		g_set.rainy = std::clamp(f(L"fRainSun", g_set.rainy), 0.0f, 1.0f);
 		g_set.snowy = std::clamp(f(L"fSnowSun", g_set.snowy), 0.0f, 1.0f);
@@ -1482,11 +1490,29 @@ namespace
 
 	RE::NiColor g_sunColor{ 1.0f, 0.9f, 0.75f };
 
+	// (14) the Dawnguard eclipse weather (DLC1Eclipse): flagged cloudy in Dawnguard.esm, but its sun shines
+	bool IsEclipse(const RE::TESWeather* a_w)
+	{
+		static RE::TESWeather* eclipse = nullptr;
+		static bool            looked = false;
+		if (!looked) {
+			if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+				eclipse = dh->LookupForm<RE::TESWeather>(0x006AEC, "Dawnguard.esm");
+				looked = true;
+				logger::info("Dawnguard eclipse weather (DLC1Eclipse): {}", eclipse ? std::format("{:08X}", eclipse->GetFormID()) : "not found");
+			}
+		}
+		return a_w && a_w == eclipse;
+	}
+
 	// (10) how much sun one weather lets through, by its type flags (a weather with none of them counts as clear)
 	float WeatherSun(RE::TESWeather* a_w)
 	{
 		if (!a_w) {
 			return 1.0f;
+		}
+		if (IsEclipse(a_w)) {
+			return 1.0f;  // (14)
 		}
 		using F = RE::TESWeather::WeatherDataFlag;
 		const auto& fl = a_w->data.flags;
@@ -1515,6 +1541,54 @@ namespace
 			return now;
 		}
 		return WeatherSun(sky->lastWeather) + (now - WeatherSun(sky->lastWeather)) * pct;
+	}
+
+	// (14) one weather's Sunlight colour (NAM0) for the time of day: t 0 sunrise .. 1 sunset, f the sun's height.
+	// Morning blends the sunrise colour into the day colour as the sun climbs, the afternoon the day colour into the
+	// sunset colour. Brightest channel scaled to 1: brightness stays the mod's own (strength).
+	RE::NiColor WeatherSunColor(const RE::TESWeather* a_w, float a_t, float a_f)
+	{
+		using CT = RE::TESWeather::ColorTypes;
+		using TM = RE::TESWeather::ColorTimes;
+		auto col = [&](int a_time) {
+			const auto& c = a_w->colorData[CT::kSunlight][a_time];
+			return RE::NiColor{ c.red / 255.0f, c.green / 255.0f, c.blue / 255.0f };
+		};
+		const RE::NiColor edge = col(a_t < 0.5f ? TM::kSunrise : TM::kSunset);
+		const RE::NiColor day = col(TM::kDay);
+		const float       k = std::clamp(a_f, 0.0f, 1.0f);
+		RE::NiColor       c{ edge.red + (day.red - edge.red) * k, edge.green + (day.green - edge.green) * k, edge.blue + (day.blue - edge.blue) * k };
+		const float       m = std::max({ c.red, c.green, c.blue });
+		if (m > 0.01f) {
+			c.red /= m;
+			c.green /= m;
+			c.blue /= m;
+		} else {
+			c = { 1.0f, 0.9f, 0.75f };
+		}
+		return c;
+	}
+
+	// (14) the weather's sun colour, blended from the last weather while the weather changes; false: no weather
+	bool SkySunColor(float a_t, float a_f, RE::NiColor& a_out, bool a_eclipseOnly)
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !sky->currentWeather) {
+			return false;
+		}
+		const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+		const bool  blending = sky->lastWeather && sky->lastWeather != sky->currentWeather && pct < 1.0f;
+		if (a_eclipseOnly && !IsEclipse(sky->currentWeather) && !(blending && IsEclipse(sky->lastWeather))) {
+			return false;
+		}
+		const RE::NiColor now = WeatherSunColor(sky->currentWeather, a_t, a_f);
+		if (!blending) {
+			a_out = now;
+			return true;
+		}
+		const RE::NiColor last = WeatherSunColor(sky->lastWeather, a_t, a_f);
+		a_out = { last.red + (now.red - last.red) * pct, last.green + (now.green - last.green) * pct, last.blue + (now.blue - last.blue) * pct };
+		return true;
 	}
 
 	// where the sun is: unit vector from the room towards the sun, and how strong (0 = night or rain)
@@ -1546,6 +1620,10 @@ namespace
 		const float warm = std::clamp(1.0f - f / 0.5f, 0.0f, 1.0f);
 		g_sunColor = { g_set.red + (1.0f - g_set.red) * warm, g_set.green + (0.55f - g_set.green) * warm,
 			g_set.blue + (0.30f - g_set.blue) * warm };
+		RE::NiColor fromSky;
+		if (SkySunColor(t, f, fromSky, !g_set.weatherColor)) {  // (14) every weather when asked; the eclipse always
+			g_sunColor = fromSky;
+		}
 		if (g_set.testRed) {
 			g_sunColor = { 1.0f, 0.0f, 0.0f };
 		}
@@ -2747,6 +2825,10 @@ namespace
 		}
 		TextDisabled("If the sun comes in on the wrong side of a building, turn the compass.");
 		SeparatorText("Weather");
+		if (Checkbox("Sun colour from the weather", &g_set.weatherColor)) {
+			WriteIni(L"bSunColorFromWeather", g_set.weatherColor ? L"1" : L"0");
+		}
+		TextDisabled("The window light takes the colour of the weather's own sunlight (the Dawnguard eclipse always does).");
 		TextDisabled("How much sunlight comes in by the weather outside (0 = none, 1 = like a clear day).");
 		if (SliderFloat("Cloudy", &g_set.cloudy, 0.0f, 1.0f, "%.2f")) {
 			WriteIni(L"fCloudySun", F(g_set.cloudy));

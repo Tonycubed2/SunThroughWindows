@@ -1,3 +1,3 @@
-Version 13:
-- New: "Extra sunny windows (no shadow)" slider in the F1 menu (iExtraWindows in the INI, 0-24). That many more sunny windows get a light beam and a soft pool of sunlight where their light lands, without the window shadow.
-- Why no more shadowed windows: the game itself gives shadows to only 4 shadow-casting lights at once. Mods like Native Mesh Light Flicker Fix raise a different limit: how many plain lights one mesh can take. The extra windows use plain lights, so they need such a fix (or Light Limit Fix with Community Shaders). Without one, walls and floors can flicker, so the slider starts at 0.
+Version 14:
+- The Dawnguard eclipse (DLC1Eclipse, the weather a Bloodcursed arrow at the sun brings) now lights the windows. Dawnguard.esm flags it as a cloudy weather, so it was dimmed like an overcast day, and the window light kept this mod's own sun colour. Its sun still shines, so it now counts as clear, and the window light takes the eclipse's own sunlight colour.
+- New option "Sun colour from the weather" (F1 menu, Weather; bSunColorFromWeather in the INI, off by default): every weather's own sunlight colour for the time of day, blended while the weather changes.
